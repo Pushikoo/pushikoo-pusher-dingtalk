@@ -8,11 +8,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10
         with:
           version: '0.13.8'
       - run: |
@@ -25,7 +25,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: Pushikoo/pushikoo-sdk-python/.github/workflows/plugin-image.yml@v0.1.3
+    uses: Pushikoo/pushikoo-sdk-python/.github/workflows/plugin-image.yml@v0.1.4
     with:
       allow-push: true
       test-compose: test/mock/compose.yaml
