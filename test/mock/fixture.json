@@ -1,0 +1,15 @@
+{
+  "config": {
+    "oss": {
+      "endpoint": "http://oss:8080",
+      "bucket": "pushikoo-test",
+      "access_key": "test-access-key",
+      "secret_key": "test-secret-key"
+    },
+    "shorturl_base": "http://shorturl:8080"
+  },
+  "instance_config": {
+    "webhook_url": "http://dingtalk:8080/robot/send?access_token=mock-token",
+    "secret": ""
+  }
+}

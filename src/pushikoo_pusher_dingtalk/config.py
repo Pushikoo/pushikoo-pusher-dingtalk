@@ -1,36 +1,26 @@
+from typing import Annotated
+
 from pydantic import BaseModel, Field
 
-from pushikoo_interface import PusherConfig, PusherInstanceConfig
+Credential = Annotated[str, Field(repr=False, json_schema_extra={"writeOnly": True})]
 
 
 class OSSConfig(BaseModel):
-    """Configuration for S3-compatible OSS storage."""
+    endpoint: str = Field("", description="S3 兼容服务端点，含协议")
+    bucket: str = Field("", description="存放图片和附件的桶")
+    access_key: Credential = ""
+    secret_key: Credential = ""
 
-    endpoint: str = Field(
-        default="",
-        description="S3-compatible endpoint URL, e.g. 'https://s3.us-east-1.amazonaws.com'",
-    )
-    bucket: str = Field(default="", description="Bucket name, e.g. 'my-images'")
-    access_key: str = Field(
-        default="", description="Access key, e.g. 'AKIAIOSFODNN7EXAMPLE'"
-    )
-    secret_key: str = Field(
-        default="",
-        description="Secret key, e.g. 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'",
+
+class AdapterConfig(BaseModel):
+    oss: OSSConfig = Field(default_factory=OSSConfig)
+    shorturl_base: str = Field(
+        "https://shorturl.evative7.host", description="短链服务根地址（不含 /shorten）"
     )
 
 
-class AdapterConfig(PusherConfig):
-    """DingTalk pusher adapter configuration."""
-
-    oss: OSSConfig = Field(
-        default=OSSConfig(),
-        description="OSS configuration for image upload",
+class InstanceConfig(BaseModel):
+    webhook_url: Credential = Field(
+        "", description="机器人完整 Webhook，含 access_token"
     )
-
-
-class InstanceConfig(PusherInstanceConfig):
-    """DingTalk pusher instance configuration."""
-
-    webhook_url: str = Field(default="", description="DingTalk custom bot webhook URL")
-    secret: str = Field(default="", description="Signing secret (starts with 'SEC')")
+    secret: Credential = Field("", description="加签密钥；未开启加签时留空")

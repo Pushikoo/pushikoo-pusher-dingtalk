@@ -1,0 +1,26 @@
+services:
+  dingtalk:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      MOCK_ROLE: dingtalk
+    networks: [default]
+  oss:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      MOCK_ROLE: oss
+    networks: [default]
+  shorturl:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      MOCK_ROLE: shorturl
+    networks: [default]
+networks:
+  default:
+    name: pushikoo-test
+    external: true

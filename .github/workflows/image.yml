@@ -1,0 +1,32 @@
+name: Plugin image
+on:
+  push:
+    branches: [rewrite]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.8'
+      - run: |
+          uv sync --locked
+          uv run --locked ruff check
+          uv run --locked ruff format --check
+          uv run --locked pytest -q
+  image:
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+    uses: Pushikoo/pushikoo-sdk-python/.github/workflows/plugin-image.yml@v0.1.3
+    with:
+      allow-push: true
+      test-compose: test/mock/compose.yaml
+      fixture-file: test/mock/fixture.json
