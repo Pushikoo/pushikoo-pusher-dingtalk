@@ -279,15 +279,13 @@ async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample)
     )
 
     # The SDK-owned header/footer are the only permitted difference from the
-    # legacy Struct. Compare the plugin body with those sections disabled.
+    # legacy Struct. The body sent to DingTalk must otherwise be byte-for-byte
+    # identical to StructText.asmarkdown() plus the legacy element hardbreak.
     body_only = format_message(alert, header=lambda _: "", footer=lambda _: "")
     assert split_images(body_only) == [Text(old_text)]
     legacy_markdown = old_text.replace("\n", "  \n") + "  \n"
-    new_markdown = dingtalk._legacy_hard_breaks(body_only)
-    assert to_text(new_markdown) == old_text
-    assert [
-        line.endswith("  \n") for line in new_markdown.splitlines(keepends=True)
-    ] == [line.endswith("  \n") for line in legacy_markdown.splitlines(keepends=True)]
+    new_markdown = dingtalk._dingtalk_markdown(body_only)
+    assert new_markdown == legacy_markdown
 
     calls = []
     monkeypatch.setattr(
@@ -307,11 +305,12 @@ async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample)
     sent = calls[0][1]["json"]["markdown"]["text"]
     parts = split_images(sent)
     assert not [part for part in parts if isinstance(part, Image)]
-    assert to_text(sent).endswith(old_text)
-    assert sent.endswith(new_markdown)
+    assert sent == ("# Pushikoo alert\n\n12-21 12:34 +0000\n\n" + legacy_markdown)
+    assert "&#32;" not in sent
+    assert "\\" not in sent
 
 
-def test_multiline_json_and_footer_softbreaks_use_legacy_hardbreaks():
+def test_multiline_json_and_footer_use_dingtalk_markdown():
     alert = Message(
         source_id="multiline-json",
         ts="2026-12-21T12:34:00Z",
@@ -326,13 +325,21 @@ def test_multiline_json_and_footer_softbreaks_use_legacy_hardbreaks():
         for token in dingtalk.walk(dingtalk.parser().parse(source))
     )
 
-    rendered = dingtalk._legacy_hard_breaks(source)
+    rendered = dingtalk._dingtalk_markdown(source)
 
-    tokens = list(dingtalk.walk(dingtalk.parser().parse(rendered)))
-    assert not [token for token in tokens if token.type == "softbreak"]
-    assert len([token for token in tokens if token.type == "hardbreak"]) == 5
-    assert "# JSON alert\n\nPushikoo · 12-21 12:34 +0000\n\n" in rendered
-    assert rendered.endswith("  \n")
+    assert rendered == (
+        "# JSON alert\n\n"
+        "Pushikoo · 12-21 12:34 +0000\n\n"
+        "EventRet:  \n"
+        "{  \n"
+        '    "result": -1,  \n'
+        '    "errMsg": "failed"  \n'
+        "}\n\n"
+        "原文：https://example.test/one  \n"
+        "原文：https://example.test/two  \n"
+    )
+    assert "&#32;" not in rendered
+    assert "\\" not in rendered
 
 
 async def test_image_order_public_passthrough_and_short_links(monkeypatch):
@@ -427,10 +434,10 @@ async def test_invalid_and_unavailable_images_degrade_without_dropping_message(
     assert "pushikoo://" not in sent
 
 
-def test_markdown_is_not_reinterpreted_beyond_legacy_link_conversion():
+def test_dingtalk_renderer_preserves_supported_markdown_without_escapes():
     source = """#### Heading
 
-~~strike~~
+~~strike~~ and `code:value`
 
 - [x] done
 
@@ -445,7 +452,18 @@ def test_markdown_is_not_reinterpreted_beyond_legacy_link_conversion():
     assert "~~strike~~" in rendered
     assert "| A | B |" in rendered
     assert "url=https%3A%2F%2Fexample.test%2Fa+b&pc_slide=false" in rendered
-    assert dingtalk._legacy_hard_breaks(source) == source + "  \n"
+    dingtalk_markdown = dingtalk._dingtalk_markdown(
+        source + "\n\n![image](https://example.test/image.png)"
+    )
+    assert "#### Heading" in dingtalk_markdown
+    assert "~~strike~~" in dingtalk_markdown
+    assert "code:value" in dingtalk_markdown
+    assert "`" not in dingtalk_markdown
+    assert "| A | B |" in dingtalk_markdown
+    assert "[space](https://example.test/a b)" in dingtalk_markdown
+    assert "![image](https://example.test/image.png)" in dingtalk_markdown
+    assert "\\" not in dingtalk_markdown
+    assert "&#" not in dingtalk_markdown
 
 
 def test_signature_is_refreshed_and_existing_params_replaced():

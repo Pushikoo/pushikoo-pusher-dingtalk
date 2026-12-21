@@ -87,33 +87,100 @@ def _open_links(source: str) -> str:
     )
 
 
-def _legacy_hard_breaks(source: str) -> str:
-    """Render Markdown softbreaks as DingTalk-compatible legacy hardbreaks."""
-    softbreak_lines: set[int] = set()
-    for token in parser(inspect=True).parse(source):
-        if token.type != "inline" or token.map is None or not token.children:
-            continue
-        breaks = [
-            child.type
-            for child in token.children
-            if child.type in ("softbreak", "hardbreak")
-        ]
-        if len(breaks) != token.content.count("\n"):
-            continue
-        softbreak_lines.update(
-            token.map[0] + offset
-            for offset, break_type in enumerate(breaks)
-            if break_type == "softbreak"
-        )
+def _render_dingtalk_inline(tokens: list[Token]) -> str:
+    result: list[str] = []
+    links: list[str] = []
+    for token in tokens:
+        match token.type:
+            case "text" | "code_inline":
+                result.append(token.content)
+            case "softbreak" | "hardbreak":
+                result.append("  \n")
+            case "image":
+                alt = _render_dingtalk_inline(token.children or [])
+                result.append(f"![{alt}]({token.attrs['src']})")
+            case "link_open":
+                links.append(token.attrs["href"])
+                result.append("[")
+            case "link_close":
+                result.append(f"]({links.pop()})")
+            case "strong_open" | "strong_close":
+                result.append("**")
+            case "em_open" | "em_close":
+                result.append("*")
+            case "s_open" | "s_close":
+                result.append("~~")
+            case "html_inline":
+                if 'type="checkbox"' in token.content:
+                    result.append("[x]" if "checked=" in token.content else "[ ]")
+                else:
+                    result.append(token.content)
+    return "".join(result)
 
-    lines = source.splitlines(keepends=True)
-    for index in softbreak_lines:
-        line = lines[index]
-        if line.endswith("\r\n"):
-            lines[index] = line[:-2] + "  \r\n"
-        elif line.endswith("\n"):
-            lines[index] = line[:-1] + "  \n"
-    return "".join(lines).rstrip("\r\n") + "  \n"
+
+def _dingtalk_markdown(source: str) -> str:
+    """Render SDK Markdown without escapes unsupported by DingTalk."""
+    result: list[str] = []
+    lists: list[dict[str, int | str]] = []
+    table_columns = 0
+
+    for token in parser(inspect=True).parse(source):
+        match token.type:
+            case "inline":
+                result.append(_render_dingtalk_inline(token.children or []))
+            case "heading_open":
+                result.append(token.markup + " ")
+            case "heading_close":
+                result.append("\n\n")
+            case "paragraph_close" if not token.hidden:
+                result.append("\n\n")
+            case "bullet_list_open":
+                lists.append({"marker": "-", "next": 1})
+            case "ordered_list_open":
+                lists.append({"marker": ".", "next": int(token.attrs.get("start", 1))})
+            case "list_item_open":
+                current = lists[-1]
+                indent = "  " * (len(lists) - 1)
+                if current["marker"] == "-":
+                    result.append(indent + "- ")
+                else:
+                    result.append(indent + f"{current['next']}. ")
+                    current["next"] = int(current["next"]) + 1
+            case "list_item_close":
+                result.append("\n")
+            case "bullet_list_close" | "ordered_list_close":
+                lists.pop()
+                if not lists:
+                    result.append("\n")
+            case "blockquote_open":
+                result.append("> ")
+            case "blockquote_close":
+                result.append("\n")
+            case "fence":
+                language = token.info.strip().split(maxsplit=1)[0] if token.info else ""
+                result.append(f"```{language}\n{token.content}```\n\n")
+            case "code_block":
+                result.append(token.content + "\n")
+            case "hr":
+                result.append("---\n\n")
+            case "tr_open":
+                result.append("| ")
+                table_columns = 0
+            case "th_open" | "td_open" if table_columns:
+                result.append(" ")
+            case "th_close" | "td_close":
+                result.append(" |")
+                table_columns += 1
+            case "tr_close":
+                result.append("\n")
+            case "thead_close":
+                result.append(
+                    "| " + " | ".join("---" for _ in range(table_columns)) + " |\n"
+                )
+            case "table_close":
+                result.append("\n")
+
+    return "".join(result).rstrip("\r\n") + "  \n"
 
 
 def _image_fallback(token: Token, linked: bool) -> list[Token]:
@@ -250,7 +317,7 @@ class DingTalkPusher(Pusher):
 
     def push(self, ctx: CallContext[AdapterConfig, InstanceConfig], message) -> None:
         body = self._convert_files(ctx, format_message(message))
-        body = _legacy_hard_breaks(body)
+        body = _dingtalk_markdown(body)
         title = body[:10]
         body = _open_links(body)
         payload = {
