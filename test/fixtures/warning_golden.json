@@ -1,0 +1,46 @@
+[
+  {
+    "id": "698f337c05b44fe28959bb0976c55fca",
+    "old_struct": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Flow 0cf947e5-a792-4ebd-80ab-22c95f14c9c4 could not load node e30f85ea-c4ca-4113-a4bd-ebde464401ea: Adapter class pushikoo-weibo-getter not found"
+        }
+      ]
+    }
+  },
+  {
+    "id": "13536b9ebe084afd854eccaa63f1a746",
+    "old_struct": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Flow '每个小时' (79b618fe-3869-42a2-b6ed-90586024ce44) instance cb34101f-5d86-4988-822b-4ff83ad69a67 was terminated after exceeding the 600-second runtime limit."
+        }
+      ]
+    }
+  },
+  {
+    "id": "5158d62166bc4b85a5f7e38d5a08ce8e",
+    "old_struct": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Pusher 'pushikoo-pusher-onebot.AmiyaToLangwo' failed for 17 of 21 items in flow '官号' (instance 7d2104f7-57a5-4519-a9be-f75e977230ae). First error: EventChecker Failed: NTEvent serviceAndMethod:NodeIKernelMsgService/sendMsg ListenerName:NodeIKernelMsgListener/onMsgInfoListUpdate EventRet:\n{\n    \"result\": -1,\n    \"errMsg\": \"rich media transfer failed\"\n}\n. Failed items can be retried in the UI."
+        }
+      ]
+    }
+  },
+  {
+    "id": "ec15093f37bf4b9eb2810d1397d77ce6",
+    "old_struct": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Pusher 'pushikoo-pusher-onebot.AmiyaToLangwo' failed for 1 of 1 items in flow '官号' (instance d8071b6e-5221-4fb9-9e39-f71364aa9e25). First error: EventChecker Failed: NTEvent serviceAndMethod:NodeIKernelMsgService/sendMsg ListenerName:NodeIKernelMsgListener/onMsgInfoListUpdate EventRet:\n{\n    \"result\": -1,\n    \"errMsg\": \"rich media transfer failed\"\n}\n. Failed items can be retried in the UI."
+        }
+      ]
+    }
+  }
+]

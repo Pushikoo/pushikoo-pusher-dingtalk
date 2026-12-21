@@ -1,15 +1,31 @@
+import json
 from hashlib import sha256
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from botocore.exceptions import EndpointConnectionError
 from jsonschema import Draft202012Validator
 from pushikoo_sdk import Message
+from pushikoo_sdk.markdown import (
+    Image,
+    Text,
+    escape,
+    format_message,
+    split_images,
+    to_text,
+)
 from pushikoo_sdk.testing import plugin_client
 
 import pushikoo_pusher_dingtalk.main as dingtalk
 from pushikoo_pusher_dingtalk import DingTalkPusher
 from pushikoo_pusher_dingtalk.config import AdapterConfig, InstanceConfig
+
+WARNING_GOLDEN = json.loads(
+    (Path(__file__).parent / "fixtures" / "warning_golden.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
 class Response:
@@ -94,7 +110,9 @@ async def test_markdown_template_and_webhook_timeout(monkeypatch):
     assert kwargs["timeout"] == dingtalk.REQUEST_TIMEOUT
     payload = kwargs["json"]
     assert payload["msgtype"] == "markdown"
-    assert payload["markdown"]["title"] == "Alert title"
+    assert payload["at"] == {}
+    assert payload["markdown"]["title"] == "# Alert ti"
+    assert kwargs["headers"] == dingtalk.WEBHOOK_HEADERS
     text = payload["markdown"]["text"]
     assert "Pushikoo" in text and "Hello **world**" in text
     assert "12-21 12:34 +0000" in text
@@ -128,7 +146,6 @@ async def test_image_upload_legacy_key_and_short_link(monkeypatch):
                         "access_key": "test-ak",
                         "secret_key": "test-sk",
                     },
-                    "shorturl_base": "http://short.invalid",
                 },
                 "instance_config": {"webhook_url": "http://dingtalk.invalid/send"},
                 "files": {
@@ -145,12 +162,12 @@ async def test_image_upload_legacy_key_and_short_link(monkeypatch):
     assert args["Key"] == sha256(key_data).hexdigest() + ".png"
     assert args["Body"] == key_data and args["ContentType"] == "image/png"
     assert s3.generate_presigned_url.call_args.kwargs["ExpiresIn"] > 2_000_000_000
-    assert calls[0][0] == "http://short.invalid/shorten"
+    assert calls[0][0] == dingtalk.SHORTURL_BASE + "/shorten"
     assert calls[0][1]["json"]["url"].startswith("https://oss.example/")
     assert calls[0][1]["timeout"] == dingtalk.REQUEST_TIMEOUT
     assert calls[0][1]["proxies"] == {"http": "http://proxy.invalid:3128"}
     body = calls[1][1]["json"]["markdown"]["text"]
-    assert "![screenshot](http://short.invalid/mocks/abc)" in body
+    assert f"![screenshot]({dingtalk.SHORTURL_BASE}/mocks/abc)" in body
     assert calls[1][1]["timeout"] == dingtalk.REQUEST_TIMEOUT
     assert calls[1][1]["proxies"] == {"http": "http://proxy.invalid:3128"}
 
@@ -228,9 +245,137 @@ async def test_oss_failure_is_retryable(monkeypatch):
     assert response.json()["retryable"] is True
 
 
-def test_markdown_downlevels_unsupported_dingtalk_syntax():
-    rendered = dingtalk._dingtalk_markdown(
-        """#### Heading
+@pytest.mark.parametrize("sample", WARNING_GOLDEN, ids=lambda item: item["id"])
+async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample):
+    old_text = sample["old_struct"]["content"][0]["text"]
+    body = escape(old_text)
+    alert = Message(
+        source_id=sample["id"],
+        ts="2026-12-21T12:34:00Z",
+        title="Pushikoo alert",
+        body=body,
+    )
+
+    # The SDK-owned header/footer are the only permitted difference from the
+    # legacy Struct. Compare the plugin body with those sections disabled.
+    body_only = format_message(alert, header=lambda _: "", footer=lambda _: "")
+    assert split_images(body_only) == [Text(old_text)]
+
+    calls = []
+    monkeypatch.setattr(
+        dingtalk.requests,
+        "post",
+        lambda url, **kwargs: calls.append((url, kwargs)) or Response({"errcode": 0}),
+    )
+    async with plugin_client(DingTalkPusher()) as test:
+        response = await test.call(
+            "/pusher/push",
+            context={
+                "instance_config": {"webhook_url": "https://example.invalid/send"}
+            },
+            message=alert,
+        )
+    assert response.status_code == 200
+    sent = calls[0][1]["json"]["markdown"]["text"]
+    parts = split_images(sent)
+    assert not [part for part in parts if isinstance(part, Image)]
+    assert to_text(sent).endswith(old_text)
+
+
+async def test_image_order_public_passthrough_and_short_links(monkeypatch):
+    s3 = Mock()
+    s3.generate_presigned_url.side_effect = [
+        "https://oss.example/first",
+        "https://oss.example/second",
+    ]
+    monkeypatch.setattr(dingtalk.boto3, "client", lambda *args, **kwargs: s3)
+    short_codes = iter(("first", "second"))
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        if url.endswith("/shorten"):
+            return Response({"short_url": next(short_codes)})
+        return Response({"errcode": 0})
+
+    monkeypatch.setattr(dingtalk.requests, "post", post)
+    async with plugin_client(DingTalkPusher()) as test:
+        first = test.host.add_file(b"first", "image/png")
+        second = test.host.add_file(b"second", "image/jpeg")
+        context = {
+            "config": {"oss": {"endpoint": "http://oss.invalid", "bucket": "alerts"}},
+            "instance_config": {"webhook_url": "https://example.invalid/send"},
+            "files": {
+                first: test.host.info(first) | {"width": 1, "height": 1},
+                second: test.host.info(second) | {"width": 1, "height": 1},
+            },
+        }
+        body = (
+            f"![first](pushikoo://files/{first})\n\n"
+            "![public](https://cdn.example.test/public.png)\n\n"
+            f"![second](pushikoo://files/{second})"
+        )
+        response = await test.call(
+            "/pusher/push", context=context, message=message(body)
+        )
+    assert response.status_code == 200
+    sent = calls[-1][1]["json"]["markdown"]["text"]
+    assert [part.src for part in split_images(sent) if isinstance(part, Image)] == [
+        dingtalk.SHORTURL_BASE + "/first",
+        "https://cdn.example.test/public.png",
+        dingtalk.SHORTURL_BASE + "/second",
+    ]
+    assert [
+        call.kwargs["Key"].rsplit(".", 1)[-1] for call in s3.put_object.call_args_list
+    ] == [
+        "png",
+        "jpg",
+    ]
+
+
+async def test_invalid_and_unavailable_images_degrade_without_dropping_message(
+    monkeypatch,
+):
+    calls = []
+    monkeypatch.setattr(
+        dingtalk.requests,
+        "post",
+        lambda url, **kwargs: calls.append((url, kwargs)) or Response({"errcode": 0}),
+    )
+    missing = "00000000-0000-4000-8000-000000000000"
+    body = (
+        "before\n\n"
+        "![public](https://cdn.example.test/good.png)\n\n"
+        "![invalid](file:///tmp/private.png)\n\n"
+        "![broken](http://example.test:bad/image.png)\n\n"
+        f"![missing](pushikoo://files/{missing})\n\n"
+        "after"
+    )
+    async with plugin_client(DingTalkPusher()) as test:
+        response = await test.call(
+            "/pusher/push",
+            context={
+                "instance_config": {"webhook_url": "https://example.invalid/send"}
+            },
+            message=message(body),
+        )
+    assert response.status_code == 200
+    sent = calls[0][1]["json"]["markdown"]["text"]
+    images = [part for part in split_images(sent) if isinstance(part, Image)]
+    assert [(part.alt, part.src) for part in images] == [
+        ("public", "https://cdn.example.test/good.png")
+    ]
+    plain = to_text(sent)
+    assert "[图片：invalid]" in plain
+    assert "[图片：broken]" in plain
+    assert "[图片：missing]" in plain
+    assert "before" in plain and "after" in plain
+    assert "file:///tmp/private.png" not in sent
+    assert "pushikoo://" not in sent
+
+
+def test_markdown_is_not_reinterpreted_beyond_legacy_link_conversion():
+    source = """#### Heading
 
 ~~strike~~
 
@@ -238,31 +383,49 @@ def test_markdown_downlevels_unsupported_dingtalk_syntax():
 
 | A | B |
 | --- | --- |
-| one | two |"""
-    )
-    assert "####" not in rendered
-    assert "~~" not in rendered
-    assert "[x]" in rendered
-    assert "A：one" in rendered and "B：two" in rendered
+| one | two |
+
+[space](https://example.test/a b)"""
+    rendered = dingtalk._open_links(source)
+    assert rendered.startswith(source[: source.index("[space]")])
+    assert "#### Heading" in rendered
+    assert "~~strike~~" in rendered
+    assert "| A | B |" in rendered
+    assert "url=https%3A%2F%2Fexample.test%2Fa+b&pc_slide=false" in rendered
 
 
 def test_signature_is_refreshed_and_existing_params_replaced():
+    secret = "SEC-test"
     signed = dingtalk._signed_webhook(
-        "https://dingtalk.invalid/send?foo=bar&sign=old&timestamp=1", "SEC-test"
+        "https://dingtalk.invalid/send?encoded=value%2Fwith%2Bescapes&foo=bar&sign=old&timestamp=1",
+        secret,
     )
+    assert "encoded=value%2Fwith%2Bescapes" in signed
     assert "foo=bar" in signed
+    import hmac
+    from base64 import b64encode
+    from hashlib import sha256
     from urllib.parse import parse_qs, urlsplit
 
     query = parse_qs(urlsplit(signed).query)
     assert query["sign"] != ["old"] and query["timestamp"] != ["1"]
-    assert "sign=" in signed and "timestamp=" in signed
+    expected = b64encode(
+        hmac.new(
+            secret.encode(),
+            f"{query['timestamp'][0]}\n{secret}".encode(),
+            sha256,
+        ).digest()
+    ).decode()
+    assert query["sign"] == [expected]
 
 
 def test_model_defaults_keep_old_shape():
-    assert AdapterConfig().model_dump()["oss"] == {
-        "endpoint": "",
-        "bucket": "",
-        "access_key": "",
-        "secret_key": "",
+    assert AdapterConfig().model_dump() == {
+        "oss": {
+            "endpoint": "",
+            "bucket": "",
+            "access_key": "",
+            "secret_key": "",
+        }
     }
     assert InstanceConfig().model_dump() == {"webhook_url": "", "secret": ""}

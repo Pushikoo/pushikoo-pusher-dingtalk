@@ -1,7 +1,8 @@
+import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from mimetypes import guess_extension
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote_plus, unquote_plus, urlsplit, urlunsplit
 
 import boto3
 import requests
@@ -10,13 +11,24 @@ from botocore.exceptions import BotoCoreError, ClientError
 from markdown_it.token import Token
 from pushikoo_sdk import PluginError, Pusher, create_app
 from pushikoo_sdk.context import CallContext
-from pushikoo_sdk.markdown import format_message, parser, serialize, to_text, walk
+from pushikoo_sdk.markdown import format_message, label, parser, serialize, walk
 
 from .config import AdapterConfig, InstanceConfig
 
 EXPIRATION_TIMESTAMP = int(datetime(2099, 12, 31, 23, 59, 59, tzinfo=UTC).timestamp())
 REQUEST_TIMEOUT = (5, 10)
+SHORTURL_BASE = "https://shorturl.evative7.host"
+WEBHOOK_HEADERS = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Connection": "close",
+}
 RETRYABLE_DINGTALK_CODES = {-1, 410100, 130101}
+DOWNLOAD_ERROR_CODES = {
+    "unknown_file",
+    "invalid_file_url",
+    "file_transfer",
+    "file_integrity",
+}
 
 
 def _signed_webhook(webhook: str, secret: str) -> str:
@@ -28,19 +40,19 @@ def _signed_webhook(webhook: str, secret: str) -> str:
 
     parts = urlsplit(webhook)
     query = [
-        (key, value)
-        for key, value in parse_qsl(parts.query, keep_blank_values=True)
-        if key not in ("timestamp", "sign")
+        item
+        for item in parts.query.split("&")
+        if item and unquote_plus(item.partition("=")[0]) not in ("timestamp", "sign")
     ]
-    timestamp = str(int(datetime.now(UTC).timestamp() * 1000))
+    timestamp = str(round(datetime.now(UTC).timestamp() * 1000))
     digest = hmac.new(
         secret.encode(), f"{timestamp}\n{secret}".encode(), hashlib.sha256
     ).digest()
     query.extend(
-        (("timestamp", timestamp), ("sign", base64.b64encode(digest).decode()))
+        ("timestamp=" + timestamp, "sign=" + quote_plus(base64.b64encode(digest)))
     )
     return urlunsplit(
-        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+        (parts.scheme, parts.netloc, parts.path, "&".join(query), parts.fragment)
     )
 
 
@@ -52,95 +64,40 @@ def _extension(mime: str) -> str:
     return guess_extension(mime, strict=False) or ""
 
 
-def _table_as_paragraphs(tokens: list[Token]) -> list[Token]:
-    """Turn GFM tables into ordinary Markdown paragraphs supported by DingTalk."""
-    result: list[Token] = []
-    index = 0
-    while index < len(tokens):
-        if tokens[index].type != "table_open":
-            result.append(tokens[index])
-            index += 1
-            continue
-        end = index + 1
-        depth = 1
-        while end < len(tokens) and depth:
-            if tokens[end].type in ("table_open", "table_close"):
-                depth += tokens[end].nesting
-            end += 1
-        rows: list[list[list[Token]]] = []
-        row: list[list[Token]] | None = None
-        cell: list[Token] | None = None
-        for token in tokens[index + 1 : end - 1]:
-            if token.type == "tr_open":
-                row = []
-                rows.append(row)
-            elif token.type in ("th_open", "td_open"):
-                cell = []
-                if row is not None:
-                    row.append(cell)
-            elif token.type == "inline" and cell is not None:
-                cell.extend(token.children or [])
-            elif token.type in ("th_close", "td_close"):
-                cell = None
-        headers = (
-            [
-                to_text(serialize([Token("inline", "", 0, children=cell)]))
-                for cell in rows[0]
-            ]
-            if rows
-            else []
-        )
-        body_rows = rows[1:] if len(rows) > 1 else rows
-        for row_cells in body_rows:
-            children: list[Token] = []
-            for column, contents in enumerate(row_cells):
-                if column:
-                    children.append(Token("text", "", 0, content="；"))
-                header = (
-                    headers[column] if len(rows) > 1 and column < len(headers) else ""
-                )
-                if header:
-                    children.append(Token("text", "", 0, content=header + "："))
-                children.extend(contents)
-            result.extend(
-                (
-                    Token("paragraph_open", "p", 1, block=True),
-                    Token("inline", "", 0, children=children),
-                    Token("paragraph_close", "p", -1, block=True),
-                )
-            )
-        index = end
-    return result
+def _is_http_url(value: str) -> bool:
+    try:
+        parts = urlsplit(value)
+        _ = parts.port
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
 
 
-def _dingtalk_markdown(source: str) -> str:
-    env: dict = {}
-    tokens = parser().parse(source, env)
-    tokens = _table_as_paragraphs(tokens)
-    nodes = list(walk(tokens))
-    for token in nodes:
-        if token.type in ("s_open", "s_close"):
-            token.type, token.tag, token.nesting = "text", "", 0
-            token.content = ""
-        elif token.type in ("heading_open", "heading_close") and token.tag in (
-            "h4",
-            "h5",
-            "h6",
-        ):
-            token.tag = "h3"
-            token.markup = "###"
-        elif (
-            token.type == "list_item_open"
-            and token.attrs.get("class") == "task-list-item"
-        ):
-            token.attrs.pop("class", None)
-    for token in nodes:
-        if token.type == "html_inline" and "task-list-item-checkbox" in token.content:
-            token.type, token.tag, token.nesting = "text", "", 0
-            token.content = "[x] " if "checked" in token.content else "[ ] "
-    from pushikoo_sdk.markdown import rewrite
+def _open_links(source: str) -> str:
+    """Keep the vendored client's legacy DingTalk desktop-link conversion."""
+    return re.sub(
+        r"(?<!!)\[.*?\]\((.*?)\)",
+        lambda match: match.group(0).replace(
+            match.group(1),
+            "dingtalk://dingtalkclient/page/link?url="
+            + quote_plus(match.group(1))
+            + "&pc_slide=false",
+        ),
+        source,
+    )
 
-    return serialize(rewrite(tokens, None, False), env).strip()
+
+def _image_fallback(token: Token, linked: bool) -> list[Token]:
+    description = label(token)
+    plain = Token("text", "", 0, content=f"[图片：{description}]")
+    source = token.attrs["src"]
+    if linked or not _is_http_url(source):
+        return [plain]
+    return [
+        Token("link_open", "a", 1, attrs={"href": source}),
+        Token("text", "", 0, content=f"图片：{description}"),
+        Token("link_close", "a", -1),
+    ]
 
 
 class DingTalkPusher(Pusher):
@@ -188,7 +145,7 @@ class DingTalkPusher(Pusher):
             raise PluginError(
                 "oss_unavailable", "OSS 文件存储暂时不可用", retryable=True
             ) from None
-        base = ctx.config.shorturl_base.rstrip("/")
+        base = SHORTURL_BASE
         try:
             response = requests.post(
                 f"{base}/shorten",
@@ -206,53 +163,81 @@ class DingTalkPusher(Pusher):
             raise PluginError(
                 "shorturl_invalid", "短链服务返回了无效结果", retryable=True
             )
-        if urlsplit(short_code).scheme in ("http", "https"):
-            return short_code
-        return f"{base}/{short_code.lstrip('/')}"
+        return f"{base}/{short_code}"
 
     def _convert_files(self, ctx, source: str) -> str:
         env: dict = {}
-        tokens = parser().parse(source, env)
+        tokens = parser(inspect=True).parse(source, env)
+        changed = False
+
+        # File links were not produced by the old Struct warning path, but the new
+        # protocol cannot expose pushikoo:// destinations to DingTalk. Give them the
+        # same OSS/short-link treatment as protocol file images.
         for token in walk(tokens):
-            if token.type not in ("image", "link_open"):
-                continue
-            attr = "src" if token.type == "image" else "href"
-            uri = token.attrs[attr]
-            if not uri.startswith("pushikoo://files/"):
-                if token.type == "image":
-                    raise PluginError(
-                        "invalid_image", "钉钉图片必须来自 Pushikoo 文件库"
-                    )
-                continue
-            token.attrs[attr] = self._upload(ctx, uri)
-        for token in walk(tokens):
-            if token.type == "link_open" and (url := token.attrs["href"]).startswith(
-                ("http://", "https://")
+            if token.type == "link_open" and token.attrs["href"].startswith(
+                "pushikoo://files/"
             ):
-                token.attrs["href"] = (
-                    "dingtalk://dingtalkclient/page/link?url="
-                    + quote(url, safe="")
-                    + "&pc_slide=false"
-                )
-        return serialize(tokens, env).strip()
+                token.attrs["href"] = self._upload(ctx, token.attrs["href"])
+                changed = True
+
+        for block in tokens:
+            if block.type != "inline" or not block.children:
+                continue
+            converted: list[Token] = []
+            link_depth = 0
+            for token in block.children:
+                if token.type == "link_open":
+                    link_depth += 1
+                    converted.append(token)
+                    continue
+                if token.type == "link_close":
+                    link_depth -= 1
+                    converted.append(token)
+                    continue
+                if token.type != "image":
+                    converted.append(token)
+                    continue
+
+                uri = token.attrs["src"]
+                if uri.startswith("pushikoo://files/"):
+                    try:
+                        token.attrs["src"] = self._upload(ctx, uri)
+                    except PluginError as exc:
+                        if exc.error.code not in DOWNLOAD_ERROR_CODES:
+                            raise
+                        converted.extend(_image_fallback(token, bool(link_depth)))
+                    else:
+                        converted.append(token)
+                    changed = True
+                elif _is_http_url(uri):
+                    # Legacy behavior: already-public HTTP(S) images pass through.
+                    converted.append(token)
+                else:
+                    converted.extend(_image_fallback(token, bool(link_depth)))
+                    changed = True
+            block.children = converted
+
+        return serialize(tokens, env) if changed else source
 
     def push(self, ctx: CallContext[AdapterConfig, InstanceConfig], message) -> None:
-        body = _dingtalk_markdown(format_message(message))
-        body = self._convert_files(ctx, body)
-        title_source = message.title or to_text(message.body).strip().splitlines()[0:1]
-        title = (
-            title_source
-            if isinstance(title_source, str)
-            else (title_source[0] if title_source else "Pushikoo")
-        )
-        title = title.strip()[:20] or "Pushikoo"
-        payload = {"msgtype": "markdown", "markdown": {"title": title, "text": body}}
+        body = self._convert_files(ctx, format_message(message))
+        title = body[:10]
+        body = _open_links(body)
+        payload = {
+            "msgtype": "markdown",
+            "markdown": {"title": title, "text": body},
+            "at": {},
+        }
         webhook = _signed_webhook(
             ctx.instance_config.webhook_url, ctx.instance_config.secret
         )
         try:
             response = requests.post(
-                webhook, json=payload, timeout=REQUEST_TIMEOUT, proxies=ctx.proxy
+                webhook,
+                headers=WEBHOOK_HEADERS,
+                json=payload,
+                timeout=REQUEST_TIMEOUT,
+                proxies=ctx.proxy,
             )
             response.raise_for_status()
         except requests.Timeout:

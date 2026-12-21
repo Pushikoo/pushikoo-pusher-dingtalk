@@ -1,15 +1,16 @@
 {
-  "config": {
-    "oss": {
-      "endpoint": "http://oss:8080",
-      "bucket": "pushikoo-test",
-      "access_key": "test-access-key",
-      "secret_key": "test-secret-key"
-    },
-    "shorturl_base": "http://shorturl:8080"
-  },
+  "config": {},
   "instance_config": {
-    "webhook_url": "http://dingtalk:8080/robot/send?access_token=mock-token",
+    "webhook_url": "http://dingtalk:8080/robot/send",
     "secret": ""
+  },
+  "message": {
+    "source_id": "fixture-alert",
+    "ts": "2026-12-21T12:00:00Z",
+    "title": "Pushikoo alert",
+    "author": null,
+    "urls": [],
+    "body": "Conformance warning",
+    "extra": {}
   }
 }

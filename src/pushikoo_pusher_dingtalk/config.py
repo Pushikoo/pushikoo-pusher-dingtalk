@@ -14,9 +14,6 @@ class OSSConfig(BaseModel):
 
 class AdapterConfig(BaseModel):
     oss: OSSConfig = Field(default_factory=OSSConfig)
-    shorturl_base: str = Field(
-        "https://shorturl.evative7.host", description="短链服务根地址（不含 /shorten）"
-    )
 
 
 class InstanceConfig(BaseModel):
