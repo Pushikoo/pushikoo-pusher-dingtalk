@@ -389,7 +389,7 @@ dev = [
 
 [[package]]
 name = "pushikoo-sdk"
-version = "0.1.2"
+version = "0.1.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "markdown-it-py" },
@@ -398,9 +398,9 @@ dependencies = [
     { name = "mdit-py-plugins" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/31/05/f5271d5bf09ea781e72eb471d2413b7098ff5c1a0295aea0b51793a6588a/pushikoo_sdk-0.1.2.tar.gz", hash = "sha256:fd1c3b386171fec27b34849281a8603c6cab4d0bdc77f6e46e220eabc24b0d2b", size = 33430, upload-time = "2026-12-21T14:57:35.489Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ea/27/894d984e0d758eb6560583f31c4b910e39822c92a2ed7c96355a97b40be5/pushikoo_sdk-0.1.5.tar.gz", hash = "sha256:8196e1927812bd05fc6251a8aba684277f6b2e0805ef71b1952eb58f746b6c98", size = 34360, upload-time = "2026-12-21T15:47:20.56Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/86/2145bc00b9e49cd400af912aab67823218f0731608b3679bd9506b1c4e3b/pushikoo_sdk-0.1.2-py3-none-any.whl", hash = "sha256:da575997ce14a48e3c9f5b741a554b42374d6db9ad7e3f9de52682f769376c4b", size = 38644, upload-time = "2026-12-21T14:57:34.451Z" },
+    { url = "https://files.pythonhosted.org/packages/31/5d/806a3b8a4b3ee2c1b25923fb0c5579e6f14a57026f1daa1eb7d057b9e609/pushikoo_sdk-0.1.5-py3-none-any.whl", hash = "sha256:0bb52a216c7ce2df32e73e2183bb83623ca3c8ca734ddabb282806f88a0d90ae", size = 39602, upload-time = "2026-12-21T15:47:19.518Z" },
 ]
 
 [package.optional-dependencies]
