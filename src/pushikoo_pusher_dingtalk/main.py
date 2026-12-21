@@ -87,6 +87,35 @@ def _open_links(source: str) -> str:
     )
 
 
+def _legacy_hard_breaks(source: str) -> str:
+    """Render Markdown softbreaks as DingTalk-compatible legacy hardbreaks."""
+    softbreak_lines: set[int] = set()
+    for token in parser(inspect=True).parse(source):
+        if token.type != "inline" or token.map is None or not token.children:
+            continue
+        breaks = [
+            child.type
+            for child in token.children
+            if child.type in ("softbreak", "hardbreak")
+        ]
+        if len(breaks) != token.content.count("\n"):
+            continue
+        softbreak_lines.update(
+            token.map[0] + offset
+            for offset, break_type in enumerate(breaks)
+            if break_type == "softbreak"
+        )
+
+    lines = source.splitlines(keepends=True)
+    for index in softbreak_lines:
+        line = lines[index]
+        if line.endswith("\r\n"):
+            lines[index] = line[:-2] + "  \r\n"
+        elif line.endswith("\n"):
+            lines[index] = line[:-1] + "  \n"
+    return "".join(lines).rstrip("\r\n") + "  \n"
+
+
 def _image_fallback(token: Token, linked: bool) -> list[Token]:
     description = label(token)
     plain = Token("text", "", 0, content=f"[图片：{description}]")
@@ -221,6 +250,7 @@ class DingTalkPusher(Pusher):
 
     def push(self, ctx: CallContext[AdapterConfig, InstanceConfig], message) -> None:
         body = self._convert_files(ctx, format_message(message))
+        body = _legacy_hard_breaks(body)
         title = body[:10]
         body = _open_links(body)
         payload = {
@@ -264,7 +294,9 @@ class DingTalkPusher(Pusher):
             errcode = int(result["errcode"])
         except (ValueError, TypeError, AttributeError):
             raise PluginError(
-                "dingtalk_invalid_response", "钉钉返回了无法识别的响应", retryable=True
+                "dingtalk_invalid_response",
+                "钉钉返回了无法识别的响应；消息可能已送达，请人工核实",
+                retryable=False,
             ) from None
         if errcode:
             raise PluginError(

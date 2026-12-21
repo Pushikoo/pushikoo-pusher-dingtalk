@@ -218,6 +218,28 @@ async def test_webhook_timeout_is_not_automatically_retryable(monkeypatch):
     assert response.json()["retryable"] is False
 
 
+async def test_invalid_dingtalk_response_is_not_automatically_retryable(monkeypatch):
+    class InvalidJsonResponse(Response):
+        def json(self):
+            raise ValueError("response is not JSON")
+
+    monkeypatch.setattr(
+        dingtalk.requests,
+        "post",
+        lambda *args, **kwargs: InvalidJsonResponse(None),
+    )
+    async with plugin_client(DingTalkPusher()) as test:
+        response = await test.call(
+            "/pusher/push",
+            context={
+                "instance_config": {"webhook_url": "https://dingtalk.invalid/send"}
+            },
+            message=message(),
+        )
+    assert response.json()["code"] == "dingtalk_invalid_response"
+    assert response.json()["retryable"] is False
+
+
 async def test_oss_failure_is_retryable(monkeypatch):
     monkeypatch.setattr(
         dingtalk.boto3,
@@ -260,6 +282,12 @@ async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample)
     # legacy Struct. Compare the plugin body with those sections disabled.
     body_only = format_message(alert, header=lambda _: "", footer=lambda _: "")
     assert split_images(body_only) == [Text(old_text)]
+    legacy_markdown = old_text.replace("\n", "  \n") + "  \n"
+    new_markdown = dingtalk._legacy_hard_breaks(body_only)
+    assert to_text(new_markdown) == old_text
+    assert [
+        line.endswith("  \n") for line in new_markdown.splitlines(keepends=True)
+    ] == [line.endswith("  \n") for line in legacy_markdown.splitlines(keepends=True)]
 
     calls = []
     monkeypatch.setattr(
@@ -280,6 +308,31 @@ async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample)
     parts = split_images(sent)
     assert not [part for part in parts if isinstance(part, Image)]
     assert to_text(sent).endswith(old_text)
+    assert sent.endswith(new_markdown)
+
+
+def test_multiline_json_and_footer_softbreaks_use_legacy_hardbreaks():
+    alert = Message(
+        source_id="multiline-json",
+        ts="2026-12-21T12:34:00Z",
+        title="JSON alert",
+        author={"name": "Pushikoo"},
+        urls=["https://example.test/one", "https://example.test/two"],
+        body=escape('EventRet:\n{\n    "result": -1,\n    "errMsg": "failed"\n}'),
+    )
+    source = format_message(alert)
+    assert any(
+        token.type == "softbreak"
+        for token in dingtalk.walk(dingtalk.parser().parse(source))
+    )
+
+    rendered = dingtalk._legacy_hard_breaks(source)
+
+    tokens = list(dingtalk.walk(dingtalk.parser().parse(rendered)))
+    assert not [token for token in tokens if token.type == "softbreak"]
+    assert len([token for token in tokens if token.type == "hardbreak"]) == 5
+    assert "# JSON alert\n\nPushikoo · 12-21 12:34 +0000\n\n" in rendered
+    assert rendered.endswith("  \n")
 
 
 async def test_image_order_public_passthrough_and_short_links(monkeypatch):
@@ -392,6 +445,7 @@ def test_markdown_is_not_reinterpreted_beyond_legacy_link_conversion():
     assert "~~strike~~" in rendered
     assert "| A | B |" in rendered
     assert "url=https%3A%2F%2Fexample.test%2Fa+b&pc_slide=false" in rendered
+    assert dingtalk._legacy_hard_breaks(source) == source + "  \n"
 
 
 def test_signature_is_refreshed_and_existing_params_replaced():
