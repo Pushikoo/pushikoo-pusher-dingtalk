@@ -3,15 +3,16 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from mimetypes import guess_extension
 from urllib.parse import quote_plus, unquote_plus, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
 
 import boto3
 import requests
 from botocore.config import Config as S3ClientConfig
 from botocore.exceptions import BotoCoreError, ClientError
 from markdown_it.token import Token
-from pushikoo_sdk import PluginError, Pusher, create_app
+from pushikoo_sdk import Message, PluginError, Pusher, create_app
 from pushikoo_sdk.context import CallContext
-from pushikoo_sdk.markdown import format_message, label, parser, serialize, walk
+from pushikoo_sdk.markdown import label, parser, serialize, walk
 from urllib3.exceptions import (
     ConnectTimeoutError,
     NameResolutionError,
@@ -28,6 +29,7 @@ WEBHOOK_HEADERS = {
     "Connection": "close",
 }
 RETRYABLE_DINGTALK_CODES = {-1, 410100, 130101}
+TRAILING_BREAKS = re.compile(r"(?: *\r?\n)+\Z")
 DOWNLOAD_ERROR_CODES = {
     "unknown_file",
     "invalid_file_url",
@@ -153,21 +155,76 @@ def _render_dingtalk_inline(tokens: list[Token]) -> str:
     return "".join(result)
 
 
+def _legacy_text(value: str) -> str:
+    """StructText.asmarkdown() plus the hardbreak the 0.x pusher added per element."""
+    return value.replace("\n", "  \n") + "  \n"
+
+
+def _close_text(result: list[str]) -> None:
+    """End a 0.x text element: Template.v1 gave it one newline before the hardbreak."""
+    text = TRAILING_BREAKS.sub("", "".join(result))
+    result[:] = [text + "  \n  \n"]
+
+
+def _legacy_inline(tokens: list[Token], result: list[str], after_image: bool) -> bool:
+    """Render a top-level paragraph as 0.x text and image elements."""
+    run: list[Token] = []
+    depth = 0
+
+    def flush() -> None:
+        nonlocal after_image
+        if run:
+            result.append(_render_dingtalk_inline(run))
+            run.clear()
+            after_image = False
+
+    for token in tokens:
+        if token.type == "image" and not depth:
+            flush()
+            if not after_image:
+                _close_text(result)
+            alt = _render_dingtalk_inline(token.children or [])
+            result.append(f"![{alt}]({token.attrs['src']})  \n")
+            after_image = True
+            continue
+        if after_image and not run and token.type in ("softbreak", "hardbreak"):
+            continue  # The image element already ends its line.
+        if token.type == "link_open":
+            depth += 1
+        elif token.type == "link_close":
+            depth -= 1
+        run.append(token)
+    flush()
+    return after_image
+
+
 def _dingtalk_markdown(source: str) -> str:
-    """Render SDK Markdown without escapes unsupported by DingTalk."""
+    """Render a message body like 0.x Template.v1 content and images.
+
+    Text ends with a blank line and every image with a hardbreak, as the 0.x
+    pusher rendered StructText and StructImage. No escapes unsupported by
+    DingTalk are emitted.
+    """
     result: list[str] = []
     lists: list[dict[str, int | str]] = []
     table_columns = 0
+    after_image = False
 
-    for token in parser(inspect=True).parse(source):
+    tokens = parser(inspect=True).parse(source)
+    for index, token in enumerate(tokens):
+        # Lists, quotes and tables keep their layout; only plain paragraphs split.
+        paragraph = token.level == 1 and tokens[index - 1].type == "paragraph_open"
         match token.type:
+            case "inline" if paragraph:
+                after_image = _legacy_inline(token.children or [], result, after_image)
             case "inline":
                 result.append(_render_dingtalk_inline(token.children or []))
+                after_image = False
             case "heading_open":
                 result.append(token.markup + " ")
             case "heading_close":
                 result.append("\n\n")
-            case "paragraph_close" if not token.hidden:
+            case "paragraph_close" if not token.hidden and not after_image:
                 result.append("\n\n")
             case "bullet_list_open":
                 lists.append({"marker": "-", "next": 1})
@@ -215,7 +272,21 @@ def _dingtalk_markdown(source: str) -> str:
             case "table_close":
                 result.append("\n")
 
-    return "".join(result).rstrip("\r\n") + "  \n"
+    if after_image:
+        return TRAILING_BREAKS.sub("", "".join(result)) + "  \n"
+    _close_text(result)
+    return result[0]
+
+
+def _template_v1(message: Message, timezone: str, body: str) -> str:
+    """Compose title, body and footer the way the 0.x pusher sent Template.v1."""
+    text = _legacy_text(message.title + "\n\n") if message.title else ""
+    text += _dingtalk_markdown(body)
+    author = message.author.name if message.author else None
+    time = message.ts.astimezone(ZoneInfo(timezone)).strftime("%H:%M")
+    meta = " · ".join(value for value in (author, time, *message.details) if value)
+    urls = [str(url) for url in message.urls if url]
+    return text + _legacy_text("\n" + "\n".join([meta, *urls]))
 
 
 def _image_fallback(token: Token, linked: bool) -> list[Token]:
@@ -359,8 +430,8 @@ class DingTalkPusher(Pusher):
         return source
 
     def push(self, ctx: CallContext[AdapterConfig, InstanceConfig], message) -> None:
-        body = self._convert_files(ctx, format_message(message, timezone=ctx.timezone))
-        body = _dingtalk_markdown(body)
+        body = self._convert_files(ctx, message.body)
+        body = _template_v1(message, ctx.timezone, body)
         title = body[:10]
         body = _open_links(body)
         payload = {

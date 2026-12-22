@@ -30,6 +30,11 @@ WARNING_GOLDEN = json.loads(
         encoding="utf-8"
     )
 )
+TEMPLATE_GOLDEN = json.loads(
+    (Path(__file__).parent / "fixtures" / "legacy_template_golden.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
 class Response:
@@ -300,14 +305,15 @@ async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample)
         body=body,
     )
 
-    # The SDK-owned header/footer are the only permitted difference from the
-    # legacy Struct. The body sent to DingTalk must otherwise be byte-for-byte
-    # identical to StructText.asmarkdown() plus the legacy element hardbreak.
+    # The Template.v1 title and footer are the only permitted difference from
+    # the legacy Struct. The body sent to DingTalk must otherwise be byte-for-byte
+    # identical to StructText.asmarkdown() plus the legacy element hardbreak,
+    # followed by the hardbreak of the newline Template.v1 adds to text content.
     body_only = format_message(alert, header=lambda _: "", footer=lambda _: "")
     assert split_images(body_only) == [Text(old_text)]
     legacy_markdown = old_text.replace("\n", "  \n") + "  \n"
     new_markdown = dingtalk._dingtalk_markdown(body_only)
-    assert new_markdown == legacy_markdown
+    assert new_markdown == legacy_markdown + "  \n"
 
     calls = []
     monkeypatch.setattr(
@@ -329,10 +335,64 @@ async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample)
     parts = split_images(sent)
     assert not [part for part in parts if isinstance(part, Image)]
     assert sent == (
-        "Pushikoo alert\n\n" + old_text.replace("\n", "  \n") + "\n\n20:34  \n"
+        "Pushikoo alert  \n  \n  \n" + legacy_markdown + "  \n  \n20:34  \n"
     )
     assert "&#32;" not in sent
     assert "\\" not in sent
+
+
+@pytest.mark.parametrize("style", ["lines", "appended"])
+@pytest.mark.parametrize("case", TEMPLATE_GOLDEN["cases"], ids=lambda item: item["id"])
+async def test_message_layout_matches_legacy_template(monkeypatch, case, style):
+    source = case["message"]
+    calls = []
+    monkeypatch.setattr(
+        dingtalk.requests,
+        "post",
+        lambda url, **kwargs: calls.append((url, kwargs)) or Response({"errcode": 0}),
+    )
+    async with plugin_client(DingTalkPusher()) as test:
+        ids = [
+            test.host.add_file(url.encode(), "image/jpeg") for url in source["images"]
+        ]
+        public = {
+            f"pushikoo://files/{key}": url
+            for key, url in zip(ids, source["images"], strict=True)
+        }
+        # OSS upload and short link are mocked: the 0.x output used the public URL.
+        monkeypatch.setattr(
+            DingTalkPusher, "_upload", lambda self, ctx, uri: public[uri]
+        )
+        images = [f"![]({uri})" for uri in public]
+        text = source["text"]
+        if style == "lines":
+            # Bilibili and others join text and images with newlines.
+            body = "\n".join(([escape(text)] if text else []) + images)
+        else:
+            # Weibo ends the text with an escaped newline and appends the images.
+            body = (escape(text + "\n") if text else "") + "".join(images)
+        files = {key: test.host.info(key) | {"width": 1, "height": 1} for key in ids}
+        response = await test.call(
+            "/pusher/push",
+            context={
+                "instance_config": {"webhook_url": "https://example.invalid/send"},
+                "timezone": TEMPLATE_GOLDEN["timezone"],
+                "files": files,
+            },
+            message=Message(
+                source_id=case["id"],
+                ts=TEMPLATE_GOLDEN["ts"],
+                title=source["title"],
+                author={"name": source["author"]},
+                details=source["details"],
+                urls=source["urls"],
+                body=body,
+            ),
+        )
+    assert response.status_code == 200
+    sent = calls[0][1]["json"]["markdown"]
+    assert sent["text"] == case["legacy"]["text"]
+    assert sent["title"] == case["legacy"]["title"]
 
 
 def test_multiline_json_and_footer_use_dingtalk_markdown():
@@ -344,22 +404,21 @@ def test_multiline_json_and_footer_use_dingtalk_markdown():
         urls=["https://example.test/one", "https://example.test/two"],
         body=escape('EventRet:\n{\n    "result": -1,\n    "errMsg": "failed"\n}'),
     )
-    source = format_message(alert, timezone="Asia/Shanghai")
     assert any(
         token.type == "text" and "\n" in token.content
-        for token in dingtalk.walk(dingtalk.parser().parse(source))
+        for token in dingtalk.walk(dingtalk.parser().parse(alert.body))
     )
 
-    rendered = dingtalk._dingtalk_markdown(source)
+    rendered = dingtalk._template_v1(alert, "Asia/Shanghai", alert.body)
 
     assert rendered == (
-        "JSON alert\n\n"
+        "JSON alert  \n  \n  \n"
         "EventRet:  \n"
         "{  \n"
         '    "result": -1,  \n'
         '    "errMsg": "failed"  \n'
-        "}\n\n"
-        "Pushikoo · 20:34  \n"
+        "}  \n  \n"
+        "  \nPushikoo · 20:34  \n"
         "https://example.test/one  \n"
         "https://example.test/two  \n"
     )
@@ -385,9 +444,9 @@ def test_file_image_conversion_preserves_text_whitespace_and_markdown(monkeypatc
     )
 
     image = f"![shot]({public})"
-    text_with_image, separator, suffix = with_image.partition("\n\n" + image)
+    text_with_image, separator, suffix = with_image.partition("  \n  \n" + image)
     assert separator and suffix == "  \n"
-    assert text_with_image == without_image.removesuffix("  \n").rstrip("\r\n")
+    assert text_with_image + "  \n  \n" == without_image
     assert '    "result": -1,' in text_with_image
     assert '\t"tab": true,' in text_with_image
     assert "key  value" in text_with_image

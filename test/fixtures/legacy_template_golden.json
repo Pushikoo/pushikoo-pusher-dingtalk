@@ -1,0 +1,67 @@
+{
+  "source": "Generated offline from Pushikoo@last-pip MessageService.Template.v1 and pushikoo-pusher-dingtalk@last-pip DingTalkPusher._to_markdown and push (title md[:10]). The server time zone is pinned to Asia/Shanghai; images are the public URLs the 0.x pusher passed through.",
+  "ts": "2023-11-14T22:13:20Z",
+  "timezone": "Asia/Shanghai",
+  "cases": [
+    {
+      "id": "title_text_image_detail_urls",
+      "message": {
+        "title": "公告标题",
+        "text": "第一行\n第二行",
+        "images": [
+          "https://example.com/1.jpg"
+        ],
+        "author": "作者",
+        "details": [
+          "东京"
+        ],
+        "urls": [
+          "https://example.com/a",
+          "https://example.com/b"
+        ]
+      },
+      "legacy": {
+        "title": "公告标题  \n  \n",
+        "text": "公告标题  \n  \n  \n第一行  \n第二行  \n  \n![](https://example.com/1.jpg)  \n  \n作者 · 06:13 · 东京  \nhttps://example.com/a  \nhttps://example.com/b  \n"
+      }
+    },
+    {
+      "id": "no_title_text_image",
+      "message": {
+        "title": null,
+        "text": "专辑 Test Album",
+        "images": [
+          "https://p1.music.126.net/x.jpg"
+        ],
+        "author": "某歌手",
+        "details": [],
+        "urls": [
+          "https://music.163.com/#/album?id=123"
+        ]
+      },
+      "legacy": {
+        "title": "专辑 Test Al",
+        "text": "专辑 Test Album  \n  \n![](https://p1.music.126.net/x.jpg)  \n  \n某歌手 · 06:13  \nhttps://music.163.com/#/album?id=123  \n"
+      }
+    },
+    {
+      "id": "no_title_image_only",
+      "message": {
+        "title": null,
+        "text": "",
+        "images": [
+          "https://example.com/1.jpg"
+        ],
+        "author": "作者",
+        "details": [],
+        "urls": [
+          "https://example.com/a"
+        ]
+      },
+      "legacy": {
+        "title": "  \n  \n![](",
+        "text": "  \n  \n![](https://example.com/1.jpg)  \n  \n作者 · 06:13  \nhttps://example.com/a  \n"
+      }
+    }
+  ]
+}
