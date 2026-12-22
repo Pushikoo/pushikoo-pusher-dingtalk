@@ -1,0 +1,59 @@
+{
+  "instance": {
+    "properties": {
+      "secret": {
+        "description": "加签密钥；未开启加签时留空",
+        "title": "Secret",
+        "type": "string",
+        "writeOnly": true
+      },
+      "webhook_url": {
+        "description": "机器人完整 Webhook，含 access_token",
+        "title": "Webhook Url",
+        "type": "string",
+        "writeOnly": true
+      }
+    },
+    "title": "InstanceConfig",
+    "type": "object"
+  },
+  "plugin": {
+    "$defs": {
+      "OSSConfig": {
+        "properties": {
+          "access_key": {
+            "title": "Access Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "bucket": {
+            "default": "",
+            "description": "存放图片和附件的桶",
+            "title": "Bucket",
+            "type": "string"
+          },
+          "endpoint": {
+            "default": "",
+            "description": "S3 兼容服务端点，含协议",
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "secret_key": {
+            "title": "Secret Key",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "title": "OSSConfig",
+        "type": "object"
+      }
+    },
+    "properties": {
+      "oss": {
+        "$ref": "#/$defs/OSSConfig"
+      }
+    },
+    "title": "AdapterConfig",
+    "type": "object"
+  }
+}
