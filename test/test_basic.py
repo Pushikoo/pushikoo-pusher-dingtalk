@@ -1,4 +1,8 @@
 import json
+import socket
+import threading
+import time
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock
@@ -237,8 +241,25 @@ async def test_invalid_dingtalk_response_is_not_automatically_retryable(monkeypa
             },
             message=message(),
         )
-    assert response.json()["code"] == "dingtalk_invalid_response"
+    assert response.json()["code"] == "push_uncertain"
     assert response.json()["retryable"] is False
+
+
+async def test_connect_timeout_is_retryable(monkeypatch):
+    def timeout(*_args, **_kwargs):
+        raise dingtalk.requests.ConnectTimeout("connect timeout")
+
+    monkeypatch.setattr(dingtalk.requests, "post", timeout)
+    async with plugin_client(DingTalkPusher()) as test:
+        response = await test.call(
+            "/pusher/push",
+            context={
+                "instance_config": {"webhook_url": "https://dingtalk.invalid/send"}
+            },
+            message=message(),
+        )
+    assert response.json()["code"] == "dingtalk_unavailable"
+    assert response.json()["retryable"] is True
 
 
 async def test_oss_failure_is_retryable(monkeypatch):
@@ -536,3 +557,138 @@ def test_model_defaults_keep_old_shape():
         }
     }
     assert InstanceConfig().model_dump() == {"webhook_url": "", "secret": ""}
+
+
+@contextmanager
+def _tcp_server(handler):
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    stop = threading.Event()
+
+    def loop():
+        listener.settimeout(0.1)
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            try:
+                handler(conn)
+            finally:
+                conn.close()
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    try:
+        yield port
+    finally:
+        stop.set()
+        listener.close()
+        thread.join(timeout=2)
+
+
+def _read_request(conn):
+    conn.settimeout(2)
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _http_response(status, body=b'{"errcode":0}'):
+    def handler(conn):
+        _read_request(conn)
+        conn.sendall(
+            f"HTTP/1.1 {status} X\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            f"Connection: close\r\n\r\n".encode()
+            + body
+        )
+
+    return handler
+
+
+async def test_real_connection_failures_and_disconnect(monkeypatch):
+    monkeypatch.setattr(dingtalk, "REQUEST_TIMEOUT", (0.2, 0.2))
+    unused = socket.socket()
+    unused.bind(("127.0.0.1", 0))
+    refused_port = unused.getsockname()[1]
+    unused.close()
+
+    def accept_close(conn):
+        _read_request(conn)
+
+    def stall(conn):
+        _read_request(conn)
+        time.sleep(1)
+
+    for port, code, retryable in [(refused_port, "dingtalk_unavailable", True)]:
+        async with plugin_client(DingTalkPusher()) as test:
+            response = await test.call(
+                "/pusher/push",
+                context={
+                    "instance_config": {"webhook_url": f"http://127.0.0.1:{port}/send"}
+                },
+                message=message(),
+            )
+        assert response.json()["code"] == code
+        assert response.json()["retryable"] is retryable
+
+    with _tcp_server(accept_close) as port:
+        async with plugin_client(DingTalkPusher()) as test:
+            response = await test.call(
+                "/pusher/push",
+                context={
+                    "instance_config": {"webhook_url": f"http://127.0.0.1:{port}/send"}
+                },
+                message=message(),
+            )
+    assert response.json()["code"] == "push_uncertain"
+    assert response.json()["retryable"] is False
+
+    with _tcp_server(stall) as port:
+        async with plugin_client(DingTalkPusher()) as test:
+            response = await test.call(
+                "/pusher/push",
+                context={
+                    "instance_config": {"webhook_url": f"http://127.0.0.1:{port}/send"}
+                },
+                message=message(),
+            )
+    assert response.json()["code"] == "push_uncertain"
+    assert response.json()["retryable"] is False
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code", "retryable"),
+    [
+        (429, b"{}", "dingtalk_http_error", True),
+        (503, b"", "push_uncertain", False),
+        (400, b"{}", "dingtalk_http_error", False),
+        (200, b"not-json", "push_uncertain", False),
+    ],
+)
+async def test_real_http_status_classification(
+    monkeypatch, status, body, code, retryable
+):
+    monkeypatch.setattr(dingtalk, "REQUEST_TIMEOUT", (0.5, 0.5))
+    with _tcp_server(_http_response(status, body)) as port:
+        async with plugin_client(DingTalkPusher()) as test:
+            response = await test.call(
+                "/pusher/push",
+                context={
+                    "instance_config": {"webhook_url": f"http://127.0.0.1:{port}/send"}
+                },
+                message=message(),
+            )
+    assert response.json()["code"] == code
+    assert response.json()["retryable"] is retryable

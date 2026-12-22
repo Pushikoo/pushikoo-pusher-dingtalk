@@ -12,6 +12,11 @@ from markdown_it.token import Token
 from pushikoo_sdk import PluginError, Pusher, create_app
 from pushikoo_sdk.context import CallContext
 from pushikoo_sdk.markdown import format_message, label, parser, serialize, walk
+from urllib3.exceptions import (
+    ConnectTimeoutError,
+    NameResolutionError,
+    NewConnectionError,
+)
 
 from .config import AdapterConfig, InstanceConfig
 
@@ -62,6 +67,36 @@ def _extension(mime: str) -> str:
     if mime == "application/octet-stream":
         return ""
     return guess_extension(mime, strict=False) or ""
+
+
+def _connection_not_established(exc: BaseException) -> bool:
+    seen = set()
+    stack = [exc]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(
+            current,
+            (
+                requests.ConnectTimeout,
+                ConnectTimeoutError,
+                NameResolutionError,
+                NewConnectionError,
+                ConnectionRefusedError,
+            ),
+        ):
+            return True
+        if isinstance(current, BaseException):
+            for attr in ("__cause__", "__context__", "reason"):
+                value = getattr(current, attr, None)
+                if isinstance(value, BaseException):
+                    stack.append(value)
+            for arg in getattr(current, "args", ()):
+                if isinstance(arg, BaseException):
+                    stack.append(arg)
+    return False
 
 
 def _is_http_url(value: str) -> bool:
@@ -345,6 +380,10 @@ class DingTalkPusher(Pusher):
                 proxies=ctx.proxy,
             )
             response.raise_for_status()
+        except requests.ConnectTimeout:
+            raise PluginError(
+                "dingtalk_unavailable", "钉钉服务暂时不可用", retryable=True
+            ) from None
         except requests.Timeout:
             raise PluginError(
                 "push_uncertain",
@@ -353,14 +392,30 @@ class DingTalkPusher(Pusher):
             ) from None
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else 0
+            if status == 429:
+                raise PluginError(
+                    "dingtalk_http_error",
+                    f"钉钉 HTTP 请求失败（{status}）",
+                    retryable=True,
+                ) from None
+            if status >= 500:
+                raise PluginError(
+                    "push_uncertain",
+                    f"钉钉 HTTP 请求失败（{status}）",
+                    retryable=False,
+                ) from None
             raise PluginError(
                 "dingtalk_http_error",
                 f"钉钉 HTTP 请求失败（{status}）",
-                retryable=status == 429 or status >= 500,
+                retryable=False,
             ) from None
-        except requests.RequestException:
+        except requests.RequestException as exc:
+            if _connection_not_established(exc):
+                raise PluginError(
+                    "dingtalk_unavailable", "钉钉服务暂时不可用", retryable=True
+                ) from None
             raise PluginError(
-                "dingtalk_unavailable", "钉钉服务暂时不可用", retryable=True
+                "push_uncertain", "钉钉服务暂时不可用", retryable=False
             ) from None
         try:
             result = response.json()
@@ -369,7 +424,7 @@ class DingTalkPusher(Pusher):
             errcode = int(result["errcode"])
         except (ValueError, TypeError, AttributeError):
             raise PluginError(
-                "dingtalk_invalid_response",
+                "push_uncertain",
                 "钉钉返回了无法识别的响应；消息可能已送达，请人工核实",
                 retryable=False,
             ) from None
