@@ -25,7 +25,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: Pushikoo/pushikoo-sdk-python/.github/workflows/plugin-image.yml@v0.1.5
+    uses: Pushikoo/pushikoo-sdk-python/.github/workflows/plugin-image.yml@v0.3.0
     with:
       allow-push: true
       test-compose: test/mock/compose.yaml

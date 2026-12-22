@@ -93,7 +93,7 @@ def _render_dingtalk_inline(tokens: list[Token]) -> str:
     for token in tokens:
         match token.type:
             case "text" | "code_inline":
-                result.append(token.content)
+                result.append(token.content.replace("\n", "  \n"))
             case "softbreak" | "hardbreak":
                 result.append("  \n")
             case "image":
@@ -316,7 +316,7 @@ class DingTalkPusher(Pusher):
         return serialize(tokens, env) if changed else source
 
     def push(self, ctx: CallContext[AdapterConfig, InstanceConfig], message) -> None:
-        body = self._convert_files(ctx, format_message(message))
+        body = self._convert_files(ctx, format_message(message, timezone=ctx.timezone))
         body = _dingtalk_markdown(body)
         title = body[:10]
         body = _open_links(body)

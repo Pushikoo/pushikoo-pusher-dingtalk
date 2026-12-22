@@ -1,6 +1,6 @@
 # pushikoo-pusher-dingtalk
 
-Pushikoo protocol-1 pusher. Runs as a container and sends messages through a DingTalk custom-robot webhook as Markdown. The SDK default template contributes title, author, timestamp and original links. Pushikoo images and file links are downloaded from the host's authenticated internal URL, uploaded to OSS under the legacy SHA-256-plus-extension object key, presigned through 2099-12-31, then shortened through the legacy `https://shorturl.evative7.host` service.
+Pushikoo protocol-1.0.0 pusher. Runs as a container and sends messages through a DingTalk custom-robot webhook as Markdown. The SDK default template contributes title, author, timestamp and original links. Pushikoo images and file links are downloaded from the host's authenticated internal URL, uploaded to OSS under the legacy SHA-256-plus-extension object key, presigned through 2099-12-31, then shortened through the legacy `https://shorturl.evative7.host` service.
 
 ## Configuration
 

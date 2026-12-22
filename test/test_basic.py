@@ -99,7 +99,8 @@ async def test_markdown_template_and_webhook_timeout(monkeypatch):
             context={
                 "instance_config": {
                     "webhook_url": "https://dingtalk.invalid/robot/send?access_token=test-token"
-                }
+                },
+                "timezone": "Asia/Shanghai",
             },
             message=message("Hello **world** [source](https://example.org/detail)"),
         )
@@ -111,11 +112,11 @@ async def test_markdown_template_and_webhook_timeout(monkeypatch):
     payload = kwargs["json"]
     assert payload["msgtype"] == "markdown"
     assert payload["at"] == {}
-    assert payload["markdown"]["title"] == "# Alert ti"
+    assert payload["markdown"]["title"] == "Alert titl"
     assert kwargs["headers"] == dingtalk.WEBHOOK_HEADERS
     text = payload["markdown"]["text"]
     assert "Pushikoo" in text and "Hello **world**" in text
-    assert "12-21 12:34 +0000" in text
+    assert "20:34" in text
     assert "dingtalk://dingtalkclient/page/link?url=" in text
 
 
@@ -297,7 +298,8 @@ async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample)
         response = await test.call(
             "/pusher/push",
             context={
-                "instance_config": {"webhook_url": "https://example.invalid/send"}
+                "instance_config": {"webhook_url": "https://example.invalid/send"},
+                "timezone": "Asia/Shanghai",
             },
             message=alert,
         )
@@ -305,7 +307,9 @@ async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample)
     sent = calls[0][1]["json"]["markdown"]["text"]
     parts = split_images(sent)
     assert not [part for part in parts if isinstance(part, Image)]
-    assert sent == ("# Pushikoo alert\n\n12-21 12:34 +0000\n\n" + legacy_markdown)
+    assert sent == (
+        "Pushikoo alert\n\n" + old_text.replace("\n", "  \n") + "\n\n20:34  \n"
+    )
     assert "&#32;" not in sent
     assert "\\" not in sent
 
@@ -319,24 +323,24 @@ def test_multiline_json_and_footer_use_dingtalk_markdown():
         urls=["https://example.test/one", "https://example.test/two"],
         body=escape('EventRet:\n{\n    "result": -1,\n    "errMsg": "failed"\n}'),
     )
-    source = format_message(alert)
+    source = format_message(alert, timezone="Asia/Shanghai")
     assert any(
-        token.type == "softbreak"
+        token.type == "text" and "\n" in token.content
         for token in dingtalk.walk(dingtalk.parser().parse(source))
     )
 
     rendered = dingtalk._dingtalk_markdown(source)
 
     assert rendered == (
-        "# JSON alert\n\n"
-        "Pushikoo · 12-21 12:34 +0000\n\n"
+        "JSON alert\n\n"
         "EventRet:  \n"
         "{  \n"
         '    "result": -1,  \n'
         '    "errMsg": "failed"  \n'
         "}\n\n"
-        "原文：https://example.test/one  \n"
-        "原文：https://example.test/two  \n"
+        "Pushikoo · 20:34  \n"
+        "https://example.test/one  \n"
+        "https://example.test/two  \n"
     )
     assert "&#32;" not in rendered
     assert "\\" not in rendered
