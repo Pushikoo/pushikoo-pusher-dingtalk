@@ -401,7 +401,7 @@ class DingTalkPusher(Pusher):
             if status >= 500:
                 raise PluginError(
                     "push_uncertain",
-                    f"钉钉 HTTP 请求失败（{status}）",
+                    f"钉钉 HTTP 请求失败（{status}）；消息可能已送达，请人工核实",
                     retryable=False,
                 ) from None
             raise PluginError(
@@ -415,7 +415,9 @@ class DingTalkPusher(Pusher):
                     "dingtalk_unavailable", "钉钉服务暂时不可用", retryable=True
                 ) from None
             raise PluginError(
-                "push_uncertain", "钉钉服务暂时不可用", retryable=False
+                "push_uncertain",
+                "钉钉连接中断，消息可能已送达；请人工核实",
+                retryable=False,
             ) from None
         try:
             result = response.json()

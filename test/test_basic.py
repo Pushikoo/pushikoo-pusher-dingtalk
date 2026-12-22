@@ -600,6 +600,16 @@ def _read_request(conn):
         if not chunk:
             break
         data += chunk
+    length = 0
+    for line in data.split(b"\r\n"):
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1])
+    header_end = data.find(b"\r\n\r\n") + 4
+    while len(data) - header_end < length:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        data += chunk
     return data
 
 
@@ -654,6 +664,7 @@ async def test_real_connection_failures_and_disconnect(monkeypatch):
             )
     assert response.json()["code"] == "push_uncertain"
     assert response.json()["retryable"] is False
+    assert "可能已送达" in response.json()["message"]
 
     with _tcp_server(stall) as port:
         async with plugin_client(DingTalkPusher()) as test:
@@ -692,3 +703,8 @@ async def test_real_http_status_classification(
             )
     assert response.json()["code"] == code
     assert response.json()["retryable"] is retryable
+    if code == "push_uncertain":
+        assert (
+            "已送达" in response.json()["message"]
+            or "无法识别" in response.json()["message"]
+        )
