@@ -99,7 +99,7 @@ DATA = {
             "title": "Webhook URL",
             "description": "Full DingTalk robot webhook URL including "
             "`access_token`, copied from the group robot "
-            "settings. Required; empty values cannot push.",
+            "settings. Required; pushes fail without it.",
         },
         "ja": {
             "title": "Webhook URL",
