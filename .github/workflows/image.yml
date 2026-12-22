@@ -1,7 +1,9 @@
 name: Plugin image
 on:
   push:
-    branches: [rewrite]
+    branches: [main]
+    tags: ['v*']
+  pull_request:
 permissions:
   contents: read
 jobs:
@@ -16,16 +18,16 @@ jobs:
         with:
           version: '0.13.8'
       - run: |
-          uv sync --locked
+          uv sync --locked --python 3.12
           uv run --locked ruff check
           uv run --locked ruff format --check
           uv run --locked pytest -q
   image:
     needs: test
     permissions:
-      contents: read
+      contents: write
       packages: write
-    uses: Pushikoo/pushikoo-sdk-python/.github/workflows/plugin-image.yml@v0.3.0
+    uses: Pushikoo/pushikoo-sdk-python/.github/workflows/plugin-image.yml@v0.4.0
     with:
       allow-push: true
       test-compose: test/mock/compose.yaml

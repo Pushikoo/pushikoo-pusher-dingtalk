@@ -1,34 +1,53 @@
 # pushikoo-pusher-dingtalk
 
-Pushikoo protocol-1.0.0 pusher. Runs as a container and sends messages through a DingTalk custom-robot webhook as Markdown. The SDK default template contributes title, author, timestamp and original links. Pushikoo images and file links are downloaded from the host's authenticated internal URL, uploaded to OSS under the legacy SHA-256-plus-extension object key, presigned through 2099-12-31, then shortened through the legacy `https://shorturl.evative7.host` service.
+[Pushikoo](https://github.com/Pushikoo/Pushikoo) pusher for DingTalk custom robots. Messages are sent as Markdown.
 
 ## Configuration
 
-Plugin configuration keeps the old field structure and names:
+| Scope | Field | Meaning |
+|---|---|---|
+| Plugin | `oss.endpoint` | S3-compatible endpoint including the scheme |
+| Plugin | `oss.bucket` | Bucket for images and attachments |
+| Plugin | `oss.access_key`, `oss.secret_key` | Credentials of the bucket |
+| Instance | `webhook_url` | Complete webhook URL of the robot, including `access_token` |
+| Instance | `secret` | Signing secret. Leave empty if the robot does not use signatures |
 
-| Field | Meaning |
-| --- | --- |
-| oss.endpoint | S3-compatible OSS endpoint URL |
-| oss.bucket | Target bucket |
-| oss.access_key | OSS access key (write-only) |
-| oss.secret_key | OSS secret key (write-only) |
+## Files
 
-Instance configuration keeps webhook_url (the complete robot URL including access_token, write-only) and secret (signature secret, write-only). The plugin-level oss object still defaults to an empty OSS configuration. Leave secret empty when signature verification is not enabled; when configured, timestamp and sign query parameters are regenerated for each send.
+DingTalk needs public addresses. The plugin uploads images and attachments to the bucket, using the SHA-256 and file extension as object name, creates a signed link valid until the end of 2099 and shortens it with `https://shorturl.evative7.host`. Anyone with the link can open the file. If the file cannot be downloaded from the host, the image becomes text.
 
-The service is stateless and needs no plugin or instance data volume. Do not use production credentials in test fixtures.
+## Errors
 
-## Image and verification
+| Situation | Result |
+|---|---|
+| No connection, HTTP 429, DingTalk rate limit | Retryable |
+| Read timeout, lost connection, HTTP 5xx, unrecognized response | `push_uncertain`. Check the chat before resending |
+| Rejected credentials, robot or content | Not retried |
 
-Image: ghcr.io/pushikoo/pushikoo-pusher-dingtalk:rewrite
+## Deployment
 
-The rewrite workflow runs unit tests and protocol conformance against isolated DingTalk, OSS and short-link mocks before publishing.
+Add the service to the Compose project of the [Pushikoo](https://github.com/Pushikoo/Pushikoo) host:
 
-    uv sync --locked
-    uv run ruff check
-    uv run ruff format --check
-    uv run pytest -q
-    docker build -t pushikoo-pusher-dingtalk:local .
+```yaml
+services:
+  dingtalk:
+    image: ghcr.io/pushikoo/pushikoo-pusher-dingtalk:<version>
+    restart: unless-stopped
+    environment:
+      PUSHIKOO_URL: http://pushikoo:8000
+      PUSHIKOO_PLUGIN_URL: http://dingtalk:8000
+      PUSHIKOO_JOIN_SECRET: ${PUSHIKOO_JOIN_SECRET}
+```
 
-A DingTalk webhook timeout is reported as push_uncertain and is not automatically retried: confirm whether the message arrived before manually resending. Rate limits are retryable; invalid credentials, disabled/missing bots and invalid message content are not.
+`PUSHIKOO_JOIN_SECRET` is the registration secret of the host. The plugin registers itself; do not publish its port. The plugin keeps no state and needs no volume.
 
-Licensed under AGPL-3.0-only.
+## Development
+
+```sh
+uv sync --locked
+uv run ruff check && uv run ruff format --check
+uv run pytest -q
+docker build -t pushikoo-pusher-dingtalk:local .
+```
+
+Tests use the SDK's fake host and mocked HTTP responses. The mock services in `test/mock/` replace DingTalk, the object storage and the URL shortener. CI also runs the [conformance checker](https://github.com/Pushikoo/Pushikoo/blob/main/protocol/README.md#conformance-checker) against the image. A `vX.Y.Z` tag publishes the image and creates a GitHub release.

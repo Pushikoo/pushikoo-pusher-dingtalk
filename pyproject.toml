@@ -11,7 +11,7 @@ license = "AGPL-3.0-only"
 requires-python = ">=3.12"
 dynamic = ["version"]
 dependencies = [
-    "pushikoo-sdk[server]>=0.3,<0.4",
+    "pushikoo-sdk[server]>=0.4,<0.5",
     "pydantic>=2.11,<3",
     "boto3>=1.36,<2",
     "requests[socks]>=2.32,<3",
