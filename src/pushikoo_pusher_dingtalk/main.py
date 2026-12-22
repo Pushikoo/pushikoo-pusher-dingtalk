@@ -313,7 +313,15 @@ class DingTalkPusher(Pusher):
                     changed = True
             block.children = converted
 
-        return serialize(tokens, env) if changed else source
+        if changed:
+            # serialize() normalizes ordinary text nodes. File conversion must
+            # only replace destinations, not collapse literal indentation,
+            # tabs, consecutive spaces, or blank lines around them.
+            for token in walk(tokens):
+                if token.type == "text":
+                    token.meta["literal"] = True
+            return serialize(tokens, env)
+        return source
 
     def push(self, ctx: CallContext[AdapterConfig, InstanceConfig], message) -> None:
         body = self._convert_files(ctx, format_message(message, timezone=ctx.timezone))

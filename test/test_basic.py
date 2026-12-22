@@ -346,6 +346,37 @@ def test_multiline_json_and_footer_use_dingtalk_markdown():
     assert "\\" not in rendered
 
 
+def test_file_image_conversion_preserves_text_whitespace_and_markdown(monkeypatch):
+    literal = 'EventRet:\n{\n    "result": -1,\n\t"tab": true,\nkey  value\n\nend'
+    source = (
+        escape(literal)
+        + "\n\n**bold** [link](https://example.test/a) and `code:value`"
+        + '\n\n```json\n  "code": true\n```'
+    )
+    uri = "pushikoo://files/00000000-0000-4000-8000-000000000001"
+    public = "https://oss.example/image.png"
+    monkeypatch.setattr(DingTalkPusher, "_upload", lambda self, ctx, value: public)
+    pusher = DingTalkPusher()
+
+    without_image = dingtalk._dingtalk_markdown(pusher._convert_files(None, source))
+    with_image = dingtalk._dingtalk_markdown(
+        pusher._convert_files(None, source + f"\n\n![shot]({uri})")
+    )
+
+    image = f"![shot]({public})"
+    text_with_image, separator, suffix = with_image.partition("\n\n" + image)
+    assert separator and suffix == "  \n"
+    assert text_with_image == without_image.removesuffix("  \n").rstrip("\r\n")
+    assert '    "result": -1,' in text_with_image
+    assert '\t"tab": true,' in text_with_image
+    assert "key  value" in text_with_image
+    assert "key  value  \n  \nend" in text_with_image
+    assert "**bold**" in text_with_image
+    assert "[link](https://example.test/a)" in text_with_image
+    assert "code:value" in text_with_image
+    assert '```json\n  "code": true\n```' in text_with_image
+
+
 async def test_image_order_public_passthrough_and_short_links(monkeypatch):
     s3 = Mock()
     s3.generate_presigned_url.side_effect = [
