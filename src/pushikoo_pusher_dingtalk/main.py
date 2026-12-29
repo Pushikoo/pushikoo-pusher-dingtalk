@@ -1,18 +1,16 @@
-import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from mimetypes import guess_extension
 from urllib.parse import quote_plus, unquote_plus, urlsplit, urlunsplit
-from zoneinfo import ZoneInfo
 
 import boto3
 import requests
 from botocore.config import Config as S3ClientConfig
 from botocore.exceptions import BotoCoreError, ClientError
 from markdown_it.token import Token
-from pushikoo_sdk import Message, PluginError, Pusher, create_app
+from pushikoo_sdk import PluginError, Pusher, create_app
 from pushikoo_sdk.context import CallContext
-from pushikoo_sdk.markdown import label, parser, serialize, walk
+from pushikoo_sdk.markdown import parser, to_text, walk
 from urllib3.exceptions import (
     ConnectTimeoutError,
     NameResolutionError,
@@ -20,6 +18,7 @@ from urllib3.exceptions import (
 )
 
 from .config import AdapterConfig, InstanceConfig
+from .render import compose, render
 
 EXPIRATION_TIMESTAMP = int(datetime(2099, 12, 31, 23, 59, 59, tzinfo=UTC).timestamp())
 REQUEST_TIMEOUT = (5, 10)
@@ -29,7 +28,6 @@ WEBHOOK_HEADERS = {
     "Connection": "close",
 }
 RETRYABLE_DINGTALK_CODES = {-1, 410100, 130101}
-TRAILING_BREAKS = re.compile(r"(?: *\r?\n)+\Z")
 DOWNLOAD_ERROR_CODES = {
     "unknown_file",
     "invalid_file_url",
@@ -110,187 +108,16 @@ def _is_http_url(value: str) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.netloc)
 
 
-def _open_links(source: str) -> str:
-    """Keep the vendored client's legacy DingTalk desktop-link conversion."""
-    return re.sub(
-        r"(?<!!)\[.*?\]\((.*?)\)",
-        lambda match: match.group(0).replace(
-            match.group(1),
-            "dingtalk://dingtalkclient/page/link?url="
-            + quote_plus(match.group(1))
-            + "&pc_slide=false",
-        ),
-        source,
+def _label(image: Token) -> str:
+    return "".join(
+        t.content
+        for t in walk(image.children or [])
+        if t.type in ("text", "code_inline")
     )
 
 
-def _render_dingtalk_inline(tokens: list[Token]) -> str:
-    result: list[str] = []
-    links: list[str] = []
-    for token in tokens:
-        match token.type:
-            case "text" | "code_inline":
-                result.append(token.content.replace("\n", "  \n"))
-            case "softbreak" | "hardbreak":
-                result.append("  \n")
-            case "image":
-                alt = _render_dingtalk_inline(token.children or [])
-                result.append(f"![{alt}]({token.attrs['src']})")
-            case "link_open":
-                links.append(token.attrs["href"])
-                result.append("[")
-            case "link_close":
-                result.append(f"]({links.pop()})")
-            case "strong_open" | "strong_close":
-                result.append("**")
-            case "em_open" | "em_close":
-                result.append("*")
-            case "s_open" | "s_close":
-                result.append("~~")
-            case "html_inline":
-                if 'type="checkbox"' in token.content:
-                    result.append("[x]" if "checked=" in token.content else "[ ]")
-                else:
-                    result.append(token.content)
-    return "".join(result)
-
-
-def _legacy_text(value: str) -> str:
-    """StructText.asmarkdown() plus the hardbreak the 0.x pusher added per element."""
-    return value.replace("\n", "  \n") + "  \n"
-
-
-def _close_text(result: list[str]) -> None:
-    """End a 0.x text element: Template.v1 gave it one newline before the hardbreak."""
-    text = TRAILING_BREAKS.sub("", "".join(result))
-    result[:] = [text + "  \n  \n"]
-
-
-def _legacy_inline(tokens: list[Token], result: list[str], after_image: bool) -> bool:
-    """Render a top-level paragraph as 0.x text and image elements."""
-    run: list[Token] = []
-    depth = 0
-
-    def flush() -> None:
-        nonlocal after_image
-        if run:
-            result.append(_render_dingtalk_inline(run))
-            run.clear()
-            after_image = False
-
-    for token in tokens:
-        if token.type == "image" and not depth:
-            flush()
-            if not after_image:
-                _close_text(result)
-            alt = _render_dingtalk_inline(token.children or [])
-            result.append(f"![{alt}]({token.attrs['src']})  \n")
-            after_image = True
-            continue
-        if after_image and not run and token.type in ("softbreak", "hardbreak"):
-            continue  # The image element already ends its line.
-        if token.type == "link_open":
-            depth += 1
-        elif token.type == "link_close":
-            depth -= 1
-        run.append(token)
-    flush()
-    return after_image
-
-
-def _dingtalk_markdown(source: str) -> str:
-    """Render a message body like 0.x Template.v1 content and images.
-
-    Text ends with a blank line and every image with a hardbreak, as the 0.x
-    pusher rendered StructText and StructImage. No escapes unsupported by
-    DingTalk are emitted.
-    """
-    result: list[str] = []
-    lists: list[dict[str, int | str]] = []
-    table_columns = 0
-    after_image = False
-
-    tokens = parser(inspect=True).parse(source)
-    for index, token in enumerate(tokens):
-        # Lists, quotes and tables keep their layout; only plain paragraphs split.
-        paragraph = token.level == 1 and tokens[index - 1].type == "paragraph_open"
-        match token.type:
-            case "inline" if paragraph:
-                after_image = _legacy_inline(token.children or [], result, after_image)
-            case "inline":
-                result.append(_render_dingtalk_inline(token.children or []))
-                after_image = False
-            case "heading_open":
-                result.append(token.markup + " ")
-            case "heading_close":
-                result.append("\n\n")
-            case "paragraph_close" if not token.hidden and not after_image:
-                result.append("\n\n")
-            case "bullet_list_open":
-                lists.append({"marker": "-", "next": 1})
-            case "ordered_list_open":
-                lists.append({"marker": ".", "next": int(token.attrs.get("start", 1))})
-            case "list_item_open":
-                current = lists[-1]
-                indent = "  " * (len(lists) - 1)
-                if current["marker"] == "-":
-                    result.append(indent + "- ")
-                else:
-                    result.append(indent + f"{current['next']}. ")
-                    current["next"] = int(current["next"]) + 1
-            case "list_item_close":
-                result.append("\n")
-            case "bullet_list_close" | "ordered_list_close":
-                lists.pop()
-                if not lists:
-                    result.append("\n")
-            case "blockquote_open":
-                result.append("> ")
-            case "blockquote_close":
-                result.append("\n")
-            case "fence":
-                language = token.info.strip().split(maxsplit=1)[0] if token.info else ""
-                result.append(f"```{language}\n{token.content}```\n\n")
-            case "code_block":
-                result.append(token.content + "\n")
-            case "hr":
-                result.append("---\n\n")
-            case "tr_open":
-                result.append("| ")
-                table_columns = 0
-            case "th_open" | "td_open" if table_columns:
-                result.append(" ")
-            case "th_close" | "td_close":
-                result.append(" |")
-                table_columns += 1
-            case "tr_close":
-                result.append("\n")
-            case "thead_close":
-                result.append(
-                    "| " + " | ".join("---" for _ in range(table_columns)) + " |\n"
-                )
-            case "table_close":
-                result.append("\n")
-
-    if after_image:
-        return TRAILING_BREAKS.sub("", "".join(result)) + "  \n"
-    _close_text(result)
-    return result[0]
-
-
-def _template_v1(message: Message, timezone: str, body: str) -> str:
-    """Compose title, body and footer the way the 0.x pusher sent Template.v1."""
-    text = _legacy_text(message.title + "\n\n") if message.title else ""
-    text += _dingtalk_markdown(body)
-    author = message.author.name if message.author else None
-    time = message.ts.astimezone(ZoneInfo(timezone)).strftime("%H:%M")
-    meta = " · ".join(value for value in (author, time, *message.details) if value)
-    urls = [str(url) for url in message.urls if url]
-    return text + _legacy_text("\n" + "\n".join([meta, *urls]))
-
-
 def _image_fallback(token: Token, linked: bool) -> list[Token]:
-    description = label(token)
+    description = _label(token)
     plain = Token("text", "", 0, content=f"[图片：{description}]")
     source = token.attrs["src"]
     if linked or not _is_http_url(source):
@@ -367,10 +194,8 @@ class DingTalkPusher(Pusher):
             )
         return f"{base}/{short_code}"
 
-    def _convert_files(self, ctx, source: str) -> str:
-        env: dict = {}
-        tokens = parser(inspect=True).parse(source, env)
-        changed = False
+    def _convert_files(self, ctx, tokens: list[Token]) -> None:
+        """Replace file and image destinations in place; DingTalk cannot fetch pushikoo://."""
 
         # File links were not produced by the old Struct warning path, but the new
         # protocol cannot expose pushikoo:// destinations to DingTalk. Give them the
@@ -380,7 +205,6 @@ class DingTalkPusher(Pusher):
                 "pushikoo://files/"
             ):
                 token.attrs["href"] = self._upload(ctx, token.attrs["href"])
-                changed = True
 
         for block in tokens:
             if block.type != "inline" or not block.children:
@@ -410,30 +234,19 @@ class DingTalkPusher(Pusher):
                         converted.extend(_image_fallback(token, bool(link_depth)))
                     else:
                         converted.append(token)
-                    changed = True
                 elif _is_http_url(uri):
-                    # Legacy behavior: already-public HTTP(S) images pass through.
+                    # Already public HTTP(S) images pass through.
                     converted.append(token)
                 else:
                     converted.extend(_image_fallback(token, bool(link_depth)))
-                    changed = True
             block.children = converted
 
-        if changed:
-            # serialize() normalizes ordinary text nodes. File conversion must
-            # only replace destinations, not collapse literal indentation,
-            # tabs, consecutive spaces, or blank lines around them.
-            for token in walk(tokens):
-                if token.type == "text":
-                    token.meta["literal"] = True
-            return serialize(tokens, env)
-        return source
-
     def push(self, ctx: CallContext[AdapterConfig, InstanceConfig], message) -> None:
-        body = self._convert_files(ctx, message.body)
-        body = _template_v1(message, ctx.timezone, body)
-        title = body[:10]
-        body = _open_links(body)
+        document = compose(message, ctx.timezone)
+        tokens = parser(inspect=True).parse(document)
+        self._convert_files(ctx, tokens)
+        body = render(tokens)
+        title = to_text(document)[:10]
         payload = {
             "msgtype": "markdown",
             "markdown": {"title": title, "text": body},

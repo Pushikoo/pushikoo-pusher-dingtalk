@@ -1,40 +1,20 @@
-import json
 import socket
 import threading
 import time
 from contextlib import contextmanager
 from hashlib import sha256
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from botocore.exceptions import EndpointConnectionError
 from jsonschema import Draft202012Validator
 from pushikoo_sdk import Message
-from pushikoo_sdk.markdown import (
-    Image,
-    Text,
-    escape,
-    format_message,
-    split_images,
-    to_text,
-)
+from pushikoo_sdk.markdown import Image, escape, split_images, to_text
 from pushikoo_sdk.testing import plugin_client
 
 import pushikoo_pusher_dingtalk.main as dingtalk
 from pushikoo_pusher_dingtalk import DingTalkPusher
 from pushikoo_pusher_dingtalk.config import AdapterConfig, InstanceConfig
-
-WARNING_GOLDEN = json.loads(
-    (Path(__file__).parent / "fixtures" / "warning_golden.json").read_text(
-        encoding="utf-8"
-    )
-)
-TEMPLATE_GOLDEN = json.loads(
-    (Path(__file__).parent / "fixtures" / "legacy_template_golden.json").read_text(
-        encoding="utf-8"
-    )
-)
 
 
 class Response:
@@ -294,167 +274,70 @@ async def test_oss_failure_is_retryable(monkeypatch):
     assert response.json()["retryable"] is True
 
 
-@pytest.mark.parametrize("sample", WARNING_GOLDEN, ids=lambda item: item["id"])
-async def test_warning_golden_samples_match_old_struct_text(monkeypatch, sample):
-    old_text = sample["old_struct"]["content"][0]["text"]
-    body = escape(old_text)
+def rendered(body: str) -> str:
+    return dingtalk.render(dingtalk.parser().parse(body))
+
+
+def test_layout_follows_markdown():
     alert = Message(
-        source_id=sample["id"],
+        source_id="layout",
         ts="2026-12-21T12:34:00Z",
-        title="Pushikoo alert",
-        body=body,
-    )
-
-    # The Template.v1 title and footer are the only permitted difference from
-    # the legacy Struct. The body sent to DingTalk must otherwise be byte-for-byte
-    # identical to StructText.asmarkdown() plus the legacy element hardbreak,
-    # followed by the hardbreak of the newline Template.v1 adds to text content.
-    body_only = format_message(alert, header=lambda _: "", footer=lambda _: "")
-    assert split_images(body_only) == [Text(old_text)]
-    legacy_markdown = old_text.replace("\n", "  \n") + "  \n"
-    new_markdown = dingtalk._dingtalk_markdown(body_only)
-    assert new_markdown == legacy_markdown + "  \n"
-
-    calls = []
-    monkeypatch.setattr(
-        dingtalk.requests,
-        "post",
-        lambda url, **kwargs: calls.append((url, kwargs)) or Response({"errcode": 0}),
-    )
-    async with plugin_client(DingTalkPusher()) as test:
-        response = await test.call(
-            "/pusher/push",
-            context={
-                "instance_config": {"webhook_url": "https://example.invalid/send"},
-                "timezone": "Asia/Shanghai",
-            },
-            message=alert,
-        )
-    assert response.status_code == 200
-    sent = calls[0][1]["json"]["markdown"]["text"]
-    parts = split_images(sent)
-    assert not [part for part in parts if isinstance(part, Image)]
-    assert sent == (
-        "Pushikoo alert  \n  \n  \n" + legacy_markdown + "  \n  \n20:34  \n"
-    )
-    assert "&#32;" not in sent
-    assert "\\" not in sent
-
-
-@pytest.mark.parametrize("style", ["lines", "appended"])
-@pytest.mark.parametrize("case", TEMPLATE_GOLDEN["cases"], ids=lambda item: item["id"])
-async def test_message_layout_matches_legacy_template(monkeypatch, case, style):
-    source = case["message"]
-    calls = []
-    monkeypatch.setattr(
-        dingtalk.requests,
-        "post",
-        lambda url, **kwargs: calls.append((url, kwargs)) or Response({"errcode": 0}),
-    )
-    async with plugin_client(DingTalkPusher()) as test:
-        ids = [
-            test.host.add_file(url.encode(), "image/jpeg") for url in source["images"]
-        ]
-        public = {
-            f"pushikoo://files/{key}": url
-            for key, url in zip(ids, source["images"], strict=True)
-        }
-        # OSS upload and short link are mocked: the 0.x output used the public URL.
-        monkeypatch.setattr(
-            DingTalkPusher, "_upload", lambda self, ctx, uri: public[uri]
-        )
-        images = [f"![]({uri})" for uri in public]
-        text = source["text"]
-        if style == "lines":
-            # Bilibili and others join text and images with newlines.
-            body = "\n".join(([escape(text)] if text else []) + images)
-        else:
-            # Weibo ends the text with an escaped newline and appends the images.
-            body = (escape(text + "\n") if text else "") + "".join(images)
-        files = {key: test.host.info(key) | {"width": 1, "height": 1} for key in ids}
-        response = await test.call(
-            "/pusher/push",
-            context={
-                "instance_config": {"webhook_url": "https://example.invalid/send"},
-                "timezone": TEMPLATE_GOLDEN["timezone"],
-                "files": files,
-            },
-            message=Message(
-                source_id=case["id"],
-                ts=TEMPLATE_GOLDEN["ts"],
-                title=source["title"],
-                author={"name": source["author"]},
-                details=source["details"],
-                urls=source["urls"],
-                body=body,
-            ),
-        )
-    assert response.status_code == 200
-    sent = calls[0][1]["json"]["markdown"]
-    assert sent["text"] == case["legacy"]["text"]
-    assert sent["title"] == case["legacy"]["title"]
-
-
-def test_multiline_json_and_footer_use_dingtalk_markdown():
-    alert = Message(
-        source_id="multiline-json",
-        ts="2026-12-21T12:34:00Z",
-        title="JSON alert",
+        title="JSON *alert*",
         author={"name": "Pushikoo"},
         urls=["https://example.test/one", "https://example.test/two"],
-        body=escape('EventRet:\n{\n    "result": -1,\n    "errMsg": "failed"\n}'),
+        body=escape('EventRet:\n{\n    "result": -1\n}') + "\n\nsoft\nbreak",
     )
-    assert any(
-        token.type == "text" and "\n" in token.content
-        for token in dingtalk.walk(dingtalk.parser().parse(alert.body))
+    link = "dingtalk://dingtalkclient/page/link?url=https%3A%2F%2Fexample.test%2F"
+    assert rendered(dingtalk.compose(alert, "Asia/Shanghai")) == (
+        "JSON \\*alert\\*\n\n"
+        'EventRet:  \n{  \n"result": -1  \n}\n\n'
+        "soft break\n\n"
+        "Pushikoo · 20:34  \n"
+        f"[https://example.test/one]({link}one&pc_slide=false)  \n"
+        f"[https://example.test/two]({link}two&pc_slide=false)"
     )
 
-    rendered = dingtalk._template_v1(alert, "Asia/Shanghai", alert.body)
 
-    assert rendered == (
-        "JSON alert  \n  \n  \n"
-        "EventRet:  \n"
-        "{  \n"
-        '    "result": -1,  \n'
-        '    "errMsg": "failed"  \n'
-        "}  \n  \n"
-        "  \nPushikoo · 20:34  \n"
-        "https://example.test/one  \n"
-        "https://example.test/two  \n"
-    )
-    assert "&#32;" not in rendered
-    assert "\\" not in rendered
+@pytest.mark.parametrize(
+    "text",
+    [
+        "*不该斜体* _下划线_ a_b",
+        "[不是链接](https://example.com)",
+        "# 不是标题",
+        "1. 不是列表",
+        "- 不是列表",
+        "> 不是引用",
+        "<b>不是标签</b>",
+        "`不是代码` ~不是删除线~ | 竖线",
+        "C:\\Users\\test",
+    ],
+)
+def test_literal_text_is_escaped_for_dingtalk(text):
+    sent = rendered(escape(text))
+    # Read back as pushikoo-md-1, the DingTalk text still means the same literal text.
+    assert to_text(sent) == text
 
 
-def test_file_image_conversion_preserves_text_whitespace_and_markdown(monkeypatch):
-    literal = 'EventRet:\n{\n    "result": -1,\n\t"tab": true,\nkey  value\n\nend'
+def test_code_is_kept_verbatim():
+    sent = rendered("`a*b` and `` x`y ``\n\n```python\n    *x* ```\n```")
+    assert sent == "`a*b` and ``x`y``\n\n````python\n    *x* ```\n````"
+
+
+def test_supported_markup_is_kept():
     source = (
-        escape(literal)
-        + "\n\n**bold** [link](https://example.test/a) and `code:value`"
-        + '\n\n```json\n  "code": true\n```'
+        "#### Heading\n\n**bold** *em* ~~strike~~ `code:value`\n\n"
+        "- [x] done\n- item\n  1. nested\n\n> quote\\\n> next\n\n"
+        "| A | B |\n| --- | --- |\n| one | two |\n\n---\n\n"
+        "[space](<https://example.test/a b>) ![image](https://example.test/i.png)"
     )
-    uri = "pushikoo://files/00000000-0000-4000-8000-000000000001"
-    public = "https://oss.example/image.png"
-    monkeypatch.setattr(DingTalkPusher, "_upload", lambda self, ctx, value: public)
-    pusher = DingTalkPusher()
-
-    without_image = dingtalk._dingtalk_markdown(pusher._convert_files(None, source))
-    with_image = dingtalk._dingtalk_markdown(
-        pusher._convert_files(None, source + f"\n\n![shot]({uri})")
-    )
-
-    image = f"![shot]({public})"
-    text_with_image, separator, suffix = with_image.partition("  \n  \n" + image)
-    assert separator and suffix == "  \n"
-    assert text_with_image + "  \n  \n" == without_image
-    assert '    "result": -1,' in text_with_image
-    assert '\t"tab": true,' in text_with_image
-    assert "key  value" in text_with_image
-    assert "key  value  \n  \nend" in text_with_image
-    assert "**bold**" in text_with_image
-    assert "[link](https://example.test/a)" in text_with_image
-    assert "code:value" in text_with_image
-    assert '```json\n  "code": true\n```' in text_with_image
+    sent = rendered(source)
+    assert sent.startswith("#### Heading\n\n**bold** *em* ~~strike~~ `code:value`\n\n")
+    assert "- [x] done\n- item\n  1. nested" in sent
+    assert "> quote  \n> next" in sent
+    assert "| A | B |\n| --- | --- |\n| one | two |" in sent
+    assert "\n---\n" in sent
+    assert "url=https%3A%2F%2Fexample.test%2Fa%2520b&pc_slide=false" in sent
+    assert "![image](https://example.test/i.png)" in sent
 
 
 async def test_image_order_public_passthrough_and_short_links(monkeypatch):
@@ -547,38 +430,6 @@ async def test_invalid_and_unavailable_images_degrade_without_dropping_message(
     assert "before" in plain and "after" in plain
     assert "file:///tmp/private.png" not in sent
     assert "pushikoo://" not in sent
-
-
-def test_dingtalk_renderer_preserves_supported_markdown_without_escapes():
-    source = """#### Heading
-
-~~strike~~ and `code:value`
-
-- [x] done
-
-| A | B |
-| --- | --- |
-| one | two |
-
-[space](https://example.test/a b)"""
-    rendered = dingtalk._open_links(source)
-    assert rendered.startswith(source[: source.index("[space]")])
-    assert "#### Heading" in rendered
-    assert "~~strike~~" in rendered
-    assert "| A | B |" in rendered
-    assert "url=https%3A%2F%2Fexample.test%2Fa+b&pc_slide=false" in rendered
-    dingtalk_markdown = dingtalk._dingtalk_markdown(
-        source + "\n\n![image](https://example.test/image.png)"
-    )
-    assert "#### Heading" in dingtalk_markdown
-    assert "~~strike~~" in dingtalk_markdown
-    assert "code:value" in dingtalk_markdown
-    assert "`" not in dingtalk_markdown
-    assert "| A | B |" in dingtalk_markdown
-    assert "[space](https://example.test/a b)" in dingtalk_markdown
-    assert "![image](https://example.test/image.png)" in dingtalk_markdown
-    assert "\\" not in dingtalk_markdown
-    assert "&#" not in dingtalk_markdown
 
 
 def test_signature_is_refreshed_and_existing_params_replaced():
